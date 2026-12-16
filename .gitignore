@@ -48,3 +48,11 @@ journals/**
 
 # Local vector database directory
 vector_db/
+
+# Mobile (Expo / React Native)
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+mobile/*.tsbuildinfo
+

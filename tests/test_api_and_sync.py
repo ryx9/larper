@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import uuid
+from fastapi.testclient import TestClient
+import pytest
+
+from config import settings
+from src.api.app import create_app
+from src.ingestion.db.schema import init_db
+from src.services import notes_service
+
+
+@pytest.fixture
+def api_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    monkeypatch.setattr(settings, "VECTOR_DB_PATH", str(tmp_path / "faiss_index.bin"))
+    monkeypatch.setattr(settings, "LARPER_API_TOKEN", "")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(notes_service, "_schedule_note_embeddings", lambda *a, **kw: None)
+    monkeypatch.setattr(notes_service, "_purge_embeddings", lambda *a, **kw: None)
+
+    app = create_app(enable_workers=False)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_health_and_bearer_auth(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    monkeypatch.setattr(settings, "LARPER_API_TOKEN", "secret-tailscale-token")
+    monkeypatch.setattr(notes_service, "_schedule_note_embeddings", lambda *a, **kw: None)
+
+    app = create_app(enable_workers=False)
+    with TestClient(app) as client:
+        # Health remains accessible and reports auth_required=True
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["auth_required"] is True
+
+        # Protected endpoints reject missing/wrong token
+        assert client.get("/api/notes").status_code == 401
+        assert (
+            client.get("/api/notes", headers={"Authorization": "Bearer wrong"}).status_code
+            == 401
+        )
+        assert (
+            client.get(
+                "/api/notes",
+                headers={"Authorization": "Bearer secret-tailscale-token"},
+            ).status_code
+            == 200
+        )
+
+
+def test_notes_crud_and_revision_conflict(api_client, tmp_path):
+    # Create note
+    created = api_client.post(
+        "/api/notes",
+        json={
+            "title": "Architecture Plan",
+            "content": "Initial draft #mobile #architecture",
+            "note_type": "page",
+        },
+    )
+    assert created.status_code == 201
+    note = created.json()
+    note_id = note["id"]
+    assert note["revision"] == 1
+    assert note["file_path"] == "pages/Architecture-Plan.md"
+    assert "mobile" in note["tags"]
+    assert (tmp_path / "pages" / "Architecture-Plan.md").is_file()
+
+    # Read by ID and by path
+    fetched = api_client.get(f"/api/notes/{note_id}")
+    assert fetched.status_code == 200
+    assert "Initial draft" in fetched.json()["raw_content"]
+
+    by_path = api_client.get("/api/notes/by-path", params={"path": note["file_path"]})
+    assert by_path.status_code == 200
+    assert by_path.json()["id"] == note_id
+
+    # Update with matching base_revision -> bumps revision to 2
+    updated = api_client.patch(
+        f"/api/notes/{note_id}",
+        json={
+            "content": "# Architecture Plan\n\nUpdated content #mobile",
+            "base_revision": 1,
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["revision"] == 2
+
+    # Stale base_revision=1 triggers explicit 409 conflict with server_state
+    conflict = api_client.patch(
+        f"/api/notes/{note_id}",
+        json={
+            "content": "# Architecture Plan\n\nConflicting edit",
+            "base_revision": 1,
+        },
+    )
+    assert conflict.status_code == 409
+    body = conflict.json()
+    assert body["current_revision"] == 2
+    assert body["server_state"]["id"] == note_id
+
+    # Delete with valid revision removes file and hides note
+    deleted = api_client.delete(f"/api/notes/{note_id}", params={"base_revision": 2})
+    assert deleted.status_code == 200
+    assert api_client.get(f"/api/notes/{note_id}").status_code == 404
+    assert not (tmp_path / "pages" / "Architecture-Plan.md").exists()
+
+
+def test_tasks_crud_filters_and_markdown_sync(api_client, tmp_path):
+    # Create overdue high priority task & future low priority task
+    r1 = api_client.post(
+        "/api/tasks",
+        json={
+            "title": "Submit expense report",
+            "due_date": "2020-01-15",
+            "priority": "high",
+            "tags": ["finance"],
+        },
+    )
+    assert r1.status_code == 201
+    t1 = r1.json()
+    assert t1["is_overdue"] is True
+    assert t1["priority"] == "high"
+    assert "finance" in t1["tags"]
+
+    r2 = api_client.post(
+        "/api/tasks",
+        json={
+            "title": "Read Tailscale docs",
+            "due_date": "2099-12-31",
+            "priority": "low",
+            "tags": ["networking"],
+        },
+    )
+    assert r2.status_code == 201
+    t2 = r2.json()
+
+    # Overdue filter
+    overdue = api_client.get("/api/tasks", params={"overdue": True}).json()
+    assert [t["id"] for t in overdue] == [t1["id"]]
+
+    # Priority filter
+    high_only = api_client.get("/api/tasks", params={"priority": "high"}).json()
+    assert [t["id"] for t in high_only] == [t1["id"]]
+
+    # Complete task 1 and verify markdown checkbox updated
+    done_resp = api_client.patch(
+        f"/api/tasks/{t1['id']}",
+        json={"is_done": True, "base_revision": t1["revision"]},
+    )
+    assert done_resp.status_code == 200
+    assert done_resp.json()["is_done"] is True
+    assert done_resp.json()["revision"] == t1["revision"] + 1
+
+    note_file = tmp_path / t1["file_path"]
+    assert "- [x] Submit expense report" in note_file.read_text(encoding="utf-8")
+
+    # Active vs completed filter
+    active = api_client.get("/api/tasks", params={"status": "active"}).json()
+    completed = api_client.get("/api/tasks", params={"status": "completed"}).json()
+    assert [t["id"] for t in active] == [t2["id"]]
+    assert [t["id"] for t in completed] == [t1["id"]]
+
+    # Reopen and delete task 2
+    reopen = api_client.patch(
+        f"/api/tasks/{t1['id']}",
+        json={"is_done": False, "base_revision": done_resp.json()["revision"]},
+    )
+    assert reopen.status_code == 200
+    assert reopen.json()["is_done"] is False
+
+    del_resp = api_client.delete(
+        f"/api/tasks/{t2['id']}", params={"base_revision": t2["revision"]}
+    )
+    assert del_resp.status_code == 200
+    assert "Read Tailscale docs" not in note_file.read_text(encoding="utf-8")
+
+
+def test_sync_operations_idempotency_ordering_and_conflicts(api_client):
+    op_create_note = str(uuid.uuid4())
+    op_create_task = str(uuid.uuid4())
+    op_complete_task = str(uuid.uuid4())
+
+    batch_payload = {
+        "operations": [
+            {
+                "operation_id": op_create_note,
+                "operation_type": "CREATE_NOTE",
+                "payload": {
+                    "client_id": "local-note-1",
+                    "title": "Trip Packing",
+                    "content": "Passport and charger #travel",
+                    "note_type": "page",
+                },
+            },
+            {
+                "operation_id": op_create_task,
+                "operation_type": "CREATE_TASK",
+                "payload": {
+                    "client_id": "local-task-1",
+                    "client_note_id": "local-note-1",
+                    "title": "Pack USB-C cable",
+                    "priority": "medium",
+                    "tags": ["travel"],
+                },
+            },
+            {
+                "operation_id": op_complete_task,
+                "operation_type": "COMPLETE_TASK",
+                "payload": {
+                    "client_task_id": "local-task-1",
+                    "is_done": True,
+                },
+            },
+        ]
+    }
+
+    first = api_client.post("/api/sync/operations", json=batch_payload)
+    assert first.status_code == 200
+    res1 = first.json()["results"]
+    assert [r["status"] for r in res1] == ["applied", "applied", "applied"]
+    created_note_id = res1[0]["entity_id"]
+    created_task_id = res1[1]["entity_id"]
+    assert res1[2]["entity"]["is_done"] is True
+
+    # Replay the exact same operations (simulating dropped HTTP response & retry)
+    replay = api_client.post("/api/sync/operations", json=batch_payload)
+    assert replay.status_code == 200
+    res2 = replay.json()["results"]
+    assert all(r["duplicate"] is True for r in res2)
+    assert res2[0]["entity_id"] == created_note_id
+    assert res2[1]["entity_id"] == created_task_id
+
+    # Verify zero duplicates in DB
+    notes = api_client.get("/api/notes").json()
+    tasks = api_client.get("/api/tasks").json()
+    assert len(notes) == 1
+    assert len(tasks) == 1
+
+    # Conflicting update with stale base_revision=1 (task is currently at revision=2)
+    op_conflict = str(uuid.uuid4())
+    conflict_batch = api_client.post(
+        "/api/sync/operations",
+        json={
+            "operations": [
+                {
+                    "operation_id": op_conflict,
+                    "operation_type": "UPDATE_TASK",
+                    "base_revision": 1,
+                    "payload": {
+                        "task_id": created_task_id,
+                        "title": "Stale mobile title",
+                    },
+                }
+            ]
+        },
+    )
+    assert conflict_batch.status_code == 200
+    outcome = conflict_batch.json()["results"][0]
+    assert outcome["status"] == "conflict"
+    assert outcome["current_revision"] == 2
+    assert outcome["server_state"]["title"] == "Pack USB-C cable"
+
+    # Sync status endpoint reflects state
+    status_resp = api_client.get("/api/sync/status")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["note_count"] == 1
+    assert status_resp.json()["completed_task_count"] == 1
+
+
+def test_search_and_ask_endpoints(api_client):
+    api_client.post(
+        "/api/notes",
+        json={
+            "title": "Tailscale Networking",
+            "content": "Tailscale Serve provides private HTTPS without Tailscale Funnel. #infra",
+            "note_type": "page",
+        },
+    )
+
+    fuzzy = api_client.get("/api/search", params={"q": "Tailscale", "mode": "fuzzy"})
+    assert fuzzy.status_code == 200
+    results = fuzzy.json()["results"]
+    assert len(results) >= 1
+    assert results[0]["note_id"] is not None
+    assert "Tailscale" in results[0]["content"]
+
+    by_tag = api_client.get("/api/search", params={"q": "", "mode": "tag", "tag": "infra"})
+    assert by_tag.status_code == 200
+    assert len(by_tag.json()["results"]) >= 1
+
+    ask = api_client.post("/api/ask", json={"query": "What does Tailscale Serve do?"})
+    assert ask.status_code == 200
+    ask_data = ask.json()
+    assert ask_data["mode"] == "local_retrieval"
+    assert ask_data["answer"]

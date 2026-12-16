@@ -66,7 +66,26 @@ def _blocking_preload() -> None:
 # Main entry point
 # ---------------------------------------------------------------------------
 
-async def async_main() -> None:
+async def _start_api_server(host: str, port: int) -> None:
+    """Run FastAPI/uvicorn alongside the TUI without starting duplicate workers."""
+    import uvicorn
+    from src.api.app import create_app
+
+    api_app = create_app(enable_workers=False)
+    config = uvicorn.Config(
+        api_app,
+        host=host,
+        port=port,
+        log_level="warning",
+        access_log=False,
+    )
+    server = uvicorn.Server(config)
+    await server.serve()
+
+
+async def async_main(*, with_api: bool = False) -> None:
+    from config import settings
+
     # ------------------------------------------------------------------
     # 1. DB init — fast (just CREATE TABLE IF NOT EXISTS + indices).
     #    Keep this before the TUI so workers have a schema to write to,
@@ -89,6 +108,15 @@ async def async_main() -> None:
     parser_task  = asyncio.create_task(_start_parser_worker(), name="parser")
     preload_task = asyncio.create_task(_start_preload(),        name="preload")
 
+    bg_tasks = [watchdog_task, ingestion_task, sync_task, parser_task, preload_task]
+    if with_api or getattr(settings, "API_ENABLED", False):
+        bg_tasks.append(
+            asyncio.create_task(
+                _start_api_server(settings.API_HOST, settings.API_PORT),
+                name="companion-api",
+            )
+        )
+
     # ------------------------------------------------------------------
     # 4. TUI — launches immediately; NLP warms up in the background.
     # ------------------------------------------------------------------
@@ -97,10 +125,10 @@ async def async_main() -> None:
     try:
         await app.run_async()
     finally:
-        for task in (watchdog_task, ingestion_task, sync_task, parser_task, preload_task):
+        for task in bg_tasks:
             task.cancel()
 
-        for task in (watchdog_task, ingestion_task, sync_task, parser_task, preload_task):
+        for task in bg_tasks:
             try:
                 await task
             except asyncio.CancelledError:
@@ -110,7 +138,8 @@ async def async_main() -> None:
 
 
 def main() -> None:
-    asyncio.run(async_main())
+    with_api = "--with-api" in sys.argv[1:]
+    asyncio.run(async_main(with_api=with_api))
 
 
 if __name__ == "__main__":
