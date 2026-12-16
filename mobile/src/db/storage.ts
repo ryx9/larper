@@ -1,3 +1,4 @@
+import type { SQLiteDatabase } from "expo-sqlite";
 import { MOBILE_SCHEMA_SQL } from "@/db/schema";
 
 export type SqlBindValue = string | number | null;
@@ -16,13 +17,7 @@ export interface DatabaseAdapter {
 }
 
 export class ExpoSqliteAdapter implements DatabaseAdapter {
-  constructor(private readonly db: {
-    execAsync(source: string): Promise<void>;
-    runAsync(source: string, params?: SqlBindValue[]): Promise<{ changes: number; lastInsertRowId: number }>;
-    getFirstAsync<T>(source: string, params?: SqlBindValue[]): Promise<T | null>;
-    getAllAsync<T>(source: string, params?: SqlBindValue[]): Promise<T[]>;
-    withTransactionAsync(task: () => Promise<void>): Promise<void>;
-  }) {}
+  constructor(private readonly db: SQLiteDatabase) {}
 
   async execAsync(sql: string): Promise<void> {
     await this.db.execAsync(sql);

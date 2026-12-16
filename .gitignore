@@ -55,4 +55,6 @@ mobile/.expo/
 mobile/dist/
 mobile/web-build/
 mobile/*.tsbuildinfo
+!mobile/src/lib/
+!mobile/src/lib/**
 

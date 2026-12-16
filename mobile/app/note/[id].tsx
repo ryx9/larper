@@ -1,0 +1,318 @@
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Edit3, Eye, Link2, Save, Trash2 } from "lucide-react-native";
+import React, { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  View,
+} from "react-native";
+
+import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
+import { Text } from "@/components/ui/Text";
+import { formatRelativeTime, toggleMarkdownCheckboxLine } from "@/lib/markdown";
+import { useApp } from "@/providers/AppProvider";
+import type { LocalNote } from "@/types/api";
+
+export default function NoteDetailScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const router = useRouter();
+  const {
+    ready,
+    repository,
+    client,
+    dataVersion,
+    palette,
+    markNoteOpened,
+    updateNote,
+    deleteNote,
+  } = useApp();
+
+  const [note, setNote] = useState<LocalNote | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftContent, setDraftContent] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!ready || !repository || !id) return;
+    let active = true;
+    void (async () => {
+      const decoded = decodeURIComponent(id);
+      let found = await repository.getNoteById(decoded);
+
+      if (!found && client && /^\d+$/.test(decoded)) {
+        try {
+          const remote = await client.getNote(Number(decoded));
+          await repository.upsertNotesFromServer([remote], false);
+          found = await repository.getNoteById(remote.id);
+        } catch {
+          // Offline or unavailable
+        }
+      } else if (
+        found &&
+        found.server_id !== null &&
+        found.sync_status === "synced" &&
+        client &&
+        !found.raw_content
+      ) {
+        try {
+          const remote = await client.getNote(found.server_id);
+          await repository.upsertNotesFromServer([remote], false);
+          found = await repository.getNoteById(found.local_id);
+        } catch {
+          // Keep cached copy offline
+        }
+      }
+
+      if (!active) return;
+      setNote(found);
+      if (found) {
+        setDraftTitle(found.title);
+        setDraftContent(found.raw_content);
+      }
+      setLoading(false);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [ready, repository, client, id, dataVersion]);
+
+  useEffect(() => {
+    if (note?.local_id) {
+      void markNoteOpened(note.local_id);
+    }
+    // Only log view when opening a new note id
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note?.local_id]);
+
+  const handleSave = async () => {
+    if (!note) return;
+    setSaving(true);
+    try {
+      await updateNote(note.local_id, {
+        title: draftTitle,
+        content: draftContent,
+      });
+      setIsEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleCheckbox = async (lineIndex: number) => {
+    if (!note) return;
+    const updated = toggleMarkdownCheckboxLine(note.raw_content, lineIndex);
+    if (updated === note.raw_content) return;
+    setDraftContent(updated);
+    await updateNote(note.local_id, { content: updated });
+  };
+
+  const handleOpenWikiLink = async (target: string) => {
+    if (!repository) return;
+    const allNotes = await repository.listNotes({ limit: 500 });
+    const needle = target.trim().toLowerCase();
+    const match = allNotes.find(
+      (n) =>
+        n.title.toLowerCase() === needle ||
+        n.file_path.toLowerCase().endsWith(`${needle}.md`)
+    );
+    if (match) {
+      router.push(`/note/${encodeURIComponent(match.local_id)}`);
+    } else {
+      Alert.alert("Note not cached", `Could not find "${target}" in local notes.`);
+    }
+  };
+
+  const handleDelete = () => {
+    if (!note) return;
+    Alert.alert(
+      "Delete Note",
+      `Delete "${note.title}"? This will remove the file on your laptop when synced.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              await deleteNote(note.local_id);
+              router.back();
+            })();
+          },
+        },
+      ]
+    );
+  };
+
+  if (loading) {
+    return (
+      <View className="flex-1 items-center justify-center bg-canvas">
+        <ActivityIndicator size="large" color={palette.sage} />
+      </View>
+    );
+  }
+
+  if (!note) {
+    return (
+      <View className="flex-1 items-center justify-center bg-canvas px-6">
+        <Text variant="h2">Note not found</Text>
+        <Text variant="secondary" className="mt-1 text-center">
+          This note isn&apos;t available in the local cache yet.
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      className="flex-1 bg-canvas"
+    >
+      <Stack.Screen
+        options={{
+          title: isEditing ? "Edit Note" : note.title,
+          headerRight: () => (
+            <View className="flex-row items-center gap-2">
+              <Pressable
+                onPress={() => {
+                  if (isEditing) {
+                    void handleSave();
+                  } else {
+                    setDraftTitle(note.title);
+                    setDraftContent(note.raw_content);
+                    setIsEditing(true);
+                  }
+                }}
+                className="flex-row items-center gap-1 rounded-xl border border-border bg-surface px-3 py-1.5"
+              >
+                {isEditing ? (
+                  <>
+                    <Save size={15} color={palette.amber} />
+                    <Text className="text-xs font-semibold text-amber">
+                      {saving ? "Saving..." : "Save"}
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Edit3 size={15} color={palette.sage} />
+                    <Text className="text-xs font-semibold text-sage">Edit</Text>
+                  </>
+                )}
+              </Pressable>
+              {isEditing ? (
+                <Pressable
+                  onPress={() => setIsEditing(false)}
+                  className="rounded-xl border border-border bg-surface p-1.5"
+                >
+                  <Eye size={16} color={palette.secondary} />
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={handleDelete}
+                  className="rounded-xl border border-border bg-surface p-1.5"
+                >
+                  <Trash2 size={16} color={palette.danger} />
+                </Pressable>
+              )}
+            </View>
+          ),
+        }}
+      />
+
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="gap-4 px-4 pb-12 pt-3"
+        keyboardShouldPersistTaps="handled"
+      >
+        <View className="flex-row flex-wrap items-center gap-1.5">
+          <Badge
+            label={note.sync_status === "synced" ? `Rev ${note.revision}` : note.sync_status}
+            variant={
+              note.sync_status === "pending"
+                ? "amber"
+                : note.sync_status === "conflict"
+                ? "danger"
+                : "sage"
+            }
+          />
+          <Badge label={note.file_path} variant="default" />
+          <Text variant="caption">Updated {formatRelativeTime(note.updated_at)}</Text>
+        </View>
+
+        {isEditing ? (
+          <View className="gap-3">
+            <TextInput
+              value={draftTitle}
+              onChangeText={setDraftTitle}
+              placeholder="Note title"
+              placeholderTextColor={palette.muted}
+              className="rounded-xl border border-border bg-surface px-3.5 py-2.5 text-lg font-bold text-ink"
+            />
+            <TextInput
+              value={draftContent}
+              onChangeText={setDraftContent}
+              placeholder="Write Markdown..."
+              placeholderTextColor={palette.muted}
+              multiline
+              textAlignVertical="top"
+              className="min-h-[340px] rounded-2xl border border-border bg-surface p-4 font-mono text-[14px] leading-[21px] text-ink"
+            />
+            <Button
+              label="Save Changes & Queue Sync"
+              variant="primary"
+              size="lg"
+              loading={saving}
+              onPress={() => void handleSave()}
+            />
+          </View>
+        ) : (
+          <Card className="gap-3">
+            <Text variant="display">{note.title}</Text>
+            {note.tags.length > 0 ? (
+              <View className="flex-row flex-wrap gap-1.5">
+                {note.tags.map((t) => (
+                  <Badge key={t} label={`#${t}`} variant="sage" />
+                ))}
+              </View>
+            ) : null}
+            <MarkdownRenderer
+              content={note.raw_content || note.excerpt || "_Empty note_"}
+              onToggleCheckbox={(lineIdx) => void handleToggleCheckbox(lineIdx)}
+              onPressWikiLink={(target) => void handleOpenWikiLink(target)}
+            />
+          </Card>
+        )}
+
+        {note.backlinks.length > 0 ? (
+          <Card className="gap-2">
+            <View className="flex-row items-center gap-2">
+              <Link2 size={15} color={palette.sage} />
+              <Text variant="label">Backlinks ({note.backlinks.length})</Text>
+            </View>
+            <View className="gap-2">
+              {note.backlinks.map((bl) => (
+                <Pressable
+                  key={bl.note_id}
+                  onPress={() => router.push(`/note/${bl.note_id}`)}
+                  className="rounded-xl border border-border bg-elevated px-3 py-2 active:opacity-80"
+                >
+                  <Text className="font-medium text-ink">{bl.title}</Text>
+                  <Text variant="caption">{bl.file_path}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </Card>
+        ) : null}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}

@@ -1,0 +1,173 @@
+import { useRouter } from "expo-router";
+import { FilePlus2, FileText, Search as SearchIcon } from "lucide-react-native";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+
+import { ConnectionPill } from "@/components/ConnectionPill";
+import { NoteCard } from "@/components/NoteCard";
+import { Chip } from "@/components/ui/Input";
+import { Text } from "@/components/ui/Text";
+import { useApp } from "@/providers/AppProvider";
+import type { LocalNote, NoteType, TagSummary } from "@/types/api";
+
+export default function NotesScreen() {
+  const router = useRouter();
+  const {
+    ready,
+    repository,
+    dataVersion,
+    palette,
+    isSyncing,
+    triggerSync,
+  } = useApp();
+
+  const [notes, setNotes] = useState<LocalNote[]>([]);
+  const [tags, setTags] = useState<TagSummary[]>([]);
+  const [query, setQuery] = useState("");
+  const [noteTypeFilter, setNoteTypeFilter] = useState<NoteType | null>(null);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!ready || !repository) return;
+    let active = true;
+    void (async () => {
+      const [list, allTags] = await Promise.all([
+        repository.listNotes({ limit: 500 }),
+        repository.listAllTags(),
+      ]);
+      if (!active) return;
+      setNotes(list);
+      setTags(allTags);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [ready, repository, dataVersion]);
+
+  const filteredNotes = useMemo(() => {
+    return notes.filter((n) => {
+      if (noteTypeFilter && n.note_type !== noteTypeFilter) return false;
+      if (selectedTag && !n.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())) {
+        return false;
+      }
+      if (query.trim()) {
+        const needle = query.trim().toLowerCase();
+        const hit =
+          n.title.toLowerCase().includes(needle) ||
+          n.excerpt.toLowerCase().includes(needle) ||
+          n.raw_content.toLowerCase().includes(needle) ||
+          n.tags.some((t) => t.toLowerCase().includes(needle));
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [notes, noteTypeFilter, selectedTag, query]);
+
+  return (
+    <SafeAreaView className="flex-1 bg-canvas" edges={["top"]}>
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="gap-3.5 px-4 pb-10 pt-2"
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={() => void triggerSync({ ignoreBackoff: true, pullRemote: true })}
+            tintColor={palette.sage}
+          />
+        }
+      >
+        <View className="flex-row items-center justify-between">
+          <View>
+            <Text variant="display">Notes</Text>
+            <Text variant="caption">{notes.length} offline Markdown notes</Text>
+          </View>
+          <View className="flex-row items-center gap-2">
+            <ConnectionPill compact />
+            <Pressable
+              onPress={() => router.push({ pathname: "/(tabs)/capture", params: { mode: "note" } })}
+              className="h-9 w-9 items-center justify-center rounded-full bg-amber active:opacity-85"
+            >
+              <FilePlus2 size={17} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+
+        <View className="flex-row items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2">
+          <SearchIcon size={16} color={palette.muted} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Filter notes locally..."
+            placeholderTextColor={palette.muted}
+            className="flex-1 text-[14px] text-ink"
+          />
+        </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View className="flex-row items-center gap-2">
+            <Chip
+              label="All"
+              selected={noteTypeFilter === null && selectedTag === null}
+              onPress={() => {
+                setNoteTypeFilter(null);
+                setSelectedTag(null);
+              }}
+            />
+            <Chip
+              label="Pages"
+              selected={noteTypeFilter === "page"}
+              onPress={() =>
+                setNoteTypeFilter(noteTypeFilter === "page" ? null : "page")
+              }
+            />
+            <Chip
+              label="Journals"
+              selected={noteTypeFilter === "journal"}
+              onPress={() =>
+                setNoteTypeFilter(noteTypeFilter === "journal" ? null : "journal")
+              }
+            />
+            {tags.slice(0, 12).map((t) => (
+              <Chip
+                key={t.tag}
+                label={`#${t.tag} (${t.note_count})`}
+                selected={selectedTag === t.tag}
+                onPress={() =>
+                  setSelectedTag(selectedTag === t.tag ? null : t.tag)
+                }
+              />
+            ))}
+          </View>
+        </ScrollView>
+
+        {filteredNotes.length === 0 ? (
+          <View className="items-center rounded-2xl border border-border bg-surface py-10">
+            <FileText size={24} color={palette.muted} />
+            <Text variant="secondary" className="mt-2">
+              No notes match your filter
+            </Text>
+          </View>
+        ) : (
+          <View className="gap-2.5">
+            {filteredNotes.map((note) => (
+              <NoteCard
+                key={note.local_id}
+                note={note}
+                onPress={(n) =>
+                  router.push(`/note/${encodeURIComponent(n.local_id)}`)
+                }
+              />
+            ))}
+          </View>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}

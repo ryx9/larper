@@ -1,0 +1,271 @@
+import { useRouter } from "expo-router";
+import { CheckCircle2, ChevronDown, ChevronRight, Plus, Search as SearchIcon } from "lucide-react-native";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+
+import { ConnectionPill } from "@/components/ConnectionPill";
+import { TaskRow } from "@/components/TaskRow";
+import { Badge } from "@/components/ui/Badge";
+import { Chip } from "@/components/ui/Input";
+import { Text } from "@/components/ui/Text";
+import { todayIsoDate } from "@/lib/markdown";
+import { useApp } from "@/providers/AppProvider";
+import type { LocalTask, TaskPriority } from "@/types/api";
+
+export default function TasksScreen() {
+  const router = useRouter();
+  const {
+    ready,
+    repository,
+    dataVersion,
+    palette,
+    isSyncing,
+    triggerSync,
+    toggleTaskComplete,
+  } = useApp();
+
+  const [allTasks, setAllTasks] = useState<LocalTask[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState<TaskPriority | null>(null);
+  const [dueFilter, setDueFilter] = useState<"all" | "overdue" | "today">("all");
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [showCompleted, setShowCompleted] = useState(false);
+
+  useEffect(() => {
+    if (!ready || !repository) return;
+    let active = true;
+    void (async () => {
+      const list = await repository.listTasks({ status: "all" });
+      if (active) setAllTasks(list);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [ready, repository, dataVersion]);
+
+  const availableTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of allTasks) {
+      for (const tag of t.tags) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag]) => tag);
+  }, [allTasks]);
+
+  const today = todayIsoDate();
+
+  const filteredTasks = useMemo(() => {
+    return allTasks.filter((t) => {
+      if (priorityFilter && t.priority !== priorityFilter) return false;
+      if (tagFilter && !t.tags.some((tg) => tg.toLowerCase() === tagFilter.toLowerCase())) {
+        return false;
+      }
+      if (dueFilter === "overdue" && !(t.is_overdue && !t.is_done)) return false;
+      if (dueFilter === "today" && t.due_date !== today) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        const matchTitle = t.title.toLowerCase().includes(q);
+        const matchNote = (t.note_title ?? "").toLowerCase().includes(q);
+        const matchTag = t.tags.some((tg) => tg.toLowerCase().includes(q));
+        if (!matchTitle && !matchNote && !matchTag) return false;
+      }
+      return true;
+    });
+  }, [allTasks, priorityFilter, tagFilter, dueFilter, searchQuery, today]);
+
+  const overdueTasks = filteredTasks.filter((t) => !t.is_done && t.is_overdue);
+  const activeTasks = filteredTasks.filter((t) => !t.is_done && !t.is_overdue);
+  const completedTasks = filteredTasks.filter((t) => t.is_done);
+
+  return (
+    <SafeAreaView className="flex-1 bg-canvas" edges={["top"]}>
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="gap-3.5 px-4 pb-10 pt-2"
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={() => void triggerSync({ ignoreBackoff: true, pullRemote: true })}
+            tintColor={palette.sage}
+          />
+        }
+      >
+        <View className="flex-row items-center justify-between">
+          <View>
+            <Text variant="display">Tasks</Text>
+            <Text variant="caption">
+              {overdueTasks.length} overdue • {activeTasks.length + overdueTasks.length} active
+            </Text>
+          </View>
+          <View className="flex-row items-center gap-2">
+            <ConnectionPill compact />
+            <Pressable
+              onPress={() => router.push({ pathname: "/(tabs)/capture", params: { mode: "task" } })}
+              className="h-9 w-9 items-center justify-center rounded-full bg-amber active:opacity-85"
+            >
+              <Plus size={18} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Search box */}
+        <View className="flex-row items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2">
+          <SearchIcon size={16} color={palette.muted} />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Filter tasks..."
+            placeholderTextColor={palette.muted}
+            className="flex-1 text-[14px] text-ink"
+          />
+        </View>
+
+        {/* Priority & Due Filters */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View className="flex-row items-center gap-2">
+            <Chip
+              label="All Due"
+              selected={dueFilter === "all"}
+              onPress={() => setDueFilter("all")}
+            />
+            <Chip
+              label="Overdue"
+              selected={dueFilter === "overdue"}
+              variant="amber"
+              onPress={() => setDueFilter(dueFilter === "overdue" ? "all" : "overdue")}
+            />
+            <Chip
+              label="Today"
+              selected={dueFilter === "today"}
+              onPress={() => setDueFilter(dueFilter === "today" ? "all" : "today")}
+            />
+            <View className="mx-1 h-4 w-px bg-border" />
+            {(["high", "medium", "low"] as const).map((p) => (
+              <Chip
+                key={p}
+                label={p === "high" ? "High" : p === "medium" ? "Medium" : "Low"}
+                selected={priorityFilter === p}
+                variant={p === "high" ? "amber" : "sage"}
+                onPress={() => setPriorityFilter(priorityFilter === p ? null : p)}
+              />
+            ))}
+          </View>
+        </ScrollView>
+
+        {/* Tag Filters */}
+        {availableTags.length > 0 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View className="flex-row items-center gap-2">
+              {tagFilter ? (
+                <Chip
+                  label="Clear tag"
+                  selected
+                  variant="amber"
+                  onPress={() => setTagFilter(null)}
+                />
+              ) : null}
+              {availableTags.map((tag) => (
+                <Chip
+                  key={tag}
+                  label={`#${tag}`}
+                  selected={tagFilter === tag}
+                  onPress={() => setTagFilter(tagFilter === tag ? null : tag)}
+                />
+              ))}
+            </View>
+          </ScrollView>
+        ) : null}
+
+        {/* Overdue */}
+        {overdueTasks.length > 0 ? (
+          <View className="gap-2">
+            <View className="flex-row items-center justify-between">
+              <Text variant="label" className="text-amber">
+                Overdue
+              </Text>
+              <Badge label={String(overdueTasks.length)} variant="danger" />
+            </View>
+            {overdueTasks.map((task) => (
+              <TaskRow
+                key={task.local_id}
+                task={task}
+                onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
+              />
+            ))}
+          </View>
+        ) : null}
+
+        {/* Active */}
+        <View className="gap-2">
+          <View className="flex-row items-center justify-between">
+            <Text variant="label">Active</Text>
+            <Badge label={String(activeTasks.length)} variant="sage" />
+          </View>
+          {activeTasks.length === 0 && overdueTasks.length === 0 ? (
+            <View className="items-center rounded-2xl border border-border bg-surface py-8">
+              <CheckCircle2 size={24} color={palette.sage} />
+              <Text variant="secondary" className="mt-2">
+                No matching active tasks
+              </Text>
+            </View>
+          ) : (
+            activeTasks.map((task) => (
+              <TaskRow
+                key={task.local_id}
+                task={task}
+                onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
+              />
+            ))
+          )}
+        </View>
+
+        {/* Completed (collapsible) */}
+        <View className="gap-2 pt-1">
+          <Pressable
+            onPress={() => setShowCompleted((v) => !v)}
+            className="flex-row items-center justify-between rounded-xl border border-border bg-surface px-3.5 py-2.5 active:opacity-80"
+          >
+            <View className="flex-row items-center gap-2">
+              {showCompleted ? (
+                <ChevronDown size={16} color={palette.secondary} />
+              ) : (
+                <ChevronRight size={16} color={palette.secondary} />
+              )}
+              <Text variant="label">Completed ({completedTasks.length})</Text>
+            </View>
+            <Text variant="caption">{showCompleted ? "Hide" : "Show"}</Text>
+          </Pressable>
+
+          {showCompleted ? (
+            completedTasks.length === 0 ? (
+              <Text variant="caption" className="px-2 py-2">
+                No completed tasks yet.
+              </Text>
+            ) : (
+              completedTasks.map((task) => (
+                <TaskRow
+                  key={task.local_id}
+                  task={task}
+                  onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                  onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
+                />
+              ))
+            )
+          ) : null}
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
