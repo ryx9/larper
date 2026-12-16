@@ -470,10 +470,11 @@ export class LarperRepository {
           `SELECT * FROM notes_cache WHERE server_id = ? OR (file_path = ? AND is_deleted = 0) LIMIT 1`,
           [note.id, note.file_path]
         );
-        const hasDetail = "raw_content" in note;
-        const rawContent = hasDetail ? note.raw_content : existing?.raw_content ?? "";
-        const backlinksJson = hasDetail
-          ? JSON.stringify(note.backlinks ?? [])
+        const hasContent = typeof note.raw_content === "string";
+        const hasBacklinks = "backlinks" in note && Array.isArray(note.backlinks);
+        const rawContent = hasContent ? note.raw_content! : existing?.raw_content ?? "";
+        const backlinksJson = hasBacklinks
+          ? JSON.stringify((note as NoteDetail).backlinks ?? [])
           : existing?.backlinks_json ?? "[]";
 
         if (!existing) {
@@ -1322,5 +1323,112 @@ export class LarperRepository {
       `SELECT * FROM recent_activity ORDER BY occurred_at DESC LIMIT ?`,
       [limit]
     );
+  }
+
+  async getRecentSearches(): Promise<string[]> {
+    const raw = await this.getSyncMetadata("recent_searches_json");
+    const parsed = parseJson<string[]>(raw, []);
+    return Array.isArray(parsed) ? parsed.filter((s) => typeof s === "string") : [];
+  }
+
+  async addRecentSearch(query: string): Promise<string[]> {
+    const clean = query.trim();
+    if (!clean) return this.getRecentSearches();
+    const existing = await this.getRecentSearches();
+    const next = [clean, ...existing.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+    await this.setSyncMetadata("recent_searches_json", JSON.stringify(next));
+    return next;
+  }
+
+  async clearRecentSearches(): Promise<void> {
+    await this.setSyncMetadata("recent_searches_json", "[]");
+  }
+
+  async searchLocal(params: {
+    query: string;
+    tag?: string | null;
+    scope?: "all" | "notes" | "tasks";
+    limit?: number;
+  }): Promise<{
+    notes: Array<{
+      note: LocalNote;
+      score: number;
+      snippet: string;
+    }>;
+    tasks: LocalTask[];
+  }> {
+    const needle = params.query.trim().toLowerCase();
+    const cleanTag = params.tag?.trim().replace(/^#/, "").toLowerCase() || "";
+    const scope = params.scope ?? "all";
+    const limit = params.limit ?? 30;
+
+    const noteResults: Array<{ note: LocalNote; score: number; snippet: string }> = [];
+    if (scope === "all" || scope === "notes") {
+      const allNotes = await this.listNotes({ limit: 500 });
+      for (const n of allNotes) {
+        if (cleanTag && !n.tags.some((t) => t.toLowerCase() === cleanTag)) {
+          continue;
+        }
+        if (!needle) {
+          noteResults.push({
+            note: n,
+            score: 0.5,
+            snippet: n.excerpt || buildExcerpt(n.raw_content, 160),
+          });
+          continue;
+        }
+
+        const titleLower = n.title.toLowerCase();
+        const bodyLower = n.raw_content.toLowerCase();
+        const pathLower = n.file_path.toLowerCase();
+        const tagMatch = n.tags.some((t) => t.toLowerCase().includes(needle));
+        const terms = needle.split(/\s+/).filter(Boolean);
+        const allTermsHit = terms.every(
+          (term) =>
+            titleLower.includes(term) ||
+            bodyLower.includes(term) ||
+            pathLower.includes(term) ||
+            n.tags.some((t) => t.toLowerCase().includes(term))
+        );
+        if (!allTermsHit) continue;
+
+        let score = 0;
+        if (titleLower === needle) score += 1.0;
+        else if (titleLower.startsWith(needle)) score += 0.85;
+        else if (titleLower.includes(needle)) score += 0.7;
+        if (tagMatch) score += 0.35;
+        if (bodyLower.includes(needle)) score += 0.45;
+        if (pathLower.includes(needle)) score += 0.2;
+        score = Math.min(1, Math.max(0.25, score));
+
+        let snippet = n.excerpt;
+        const matchIdx = bodyLower.indexOf(terms[0] || needle);
+        if (matchIdx >= 0 && n.raw_content) {
+          const start = Math.max(0, matchIdx - 48);
+          const end = Math.min(n.raw_content.length, matchIdx + 130);
+          const slice = n.raw_content.slice(start, end).replace(/\s+/g, " ").trim();
+          snippet = `${start > 0 ? "…" : ""}${slice}${end < n.raw_content.length ? "…" : ""}`;
+        }
+
+        noteResults.push({ note: n, score, snippet });
+      }
+      noteResults.sort(
+        (a, b) => b.score - a.score || b.note.updated_at.localeCompare(a.note.updated_at)
+      );
+    }
+
+    let taskResults: LocalTask[] = [];
+    if (scope === "all" || scope === "tasks") {
+      taskResults = await this.listTasks({
+        status: "all",
+        tag: cleanTag || null,
+        q: needle || null,
+      });
+    }
+
+    return {
+      notes: noteResults.slice(0, limit),
+      tasks: taskResults.slice(0, limit),
+    };
   }
 }

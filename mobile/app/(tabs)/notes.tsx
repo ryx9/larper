@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { FilePlus2, FileText, Search as SearchIcon } from "lucide-react-native";
+import { FilePlus2, FileText, Search as SearchIcon, X } from "lucide-react-native";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Pressable,
@@ -17,6 +17,8 @@ import { Text } from "@/components/ui/Text";
 import { useApp } from "@/providers/AppProvider";
 import type { LocalNote, NoteType, TagSummary } from "@/types/api";
 
+type NoteSortMode = "updated" | "opened" | "alpha";
+
 export default function NotesScreen() {
   const router = useRouter();
   const {
@@ -33,6 +35,7 @@ export default function NotesScreen() {
   const [query, setQuery] = useState("");
   const [noteTypeFilter, setNoteTypeFilter] = useState<NoteType | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [sortMode, setSortMode] = useState<NoteSortMode>("updated");
 
   useEffect(() => {
     if (!ready || !repository) return;
@@ -52,23 +55,43 @@ export default function NotesScreen() {
   }, [ready, repository, dataVersion]);
 
   const filteredNotes = useMemo(() => {
-    return notes.filter((n) => {
+    const filtered = notes.filter((n) => {
       if (noteTypeFilter && n.note_type !== noteTypeFilter) return false;
       if (selectedTag && !n.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())) {
         return false;
       }
       if (query.trim()) {
         const needle = query.trim().toLowerCase();
-        const hit =
-          n.title.toLowerCase().includes(needle) ||
-          n.excerpt.toLowerCase().includes(needle) ||
-          n.raw_content.toLowerCase().includes(needle) ||
-          n.tags.some((t) => t.toLowerCase().includes(needle));
+        const terms = needle.split(/\s+/).filter(Boolean);
+        const titleLower = n.title.toLowerCase();
+        const excerptLower = n.excerpt.toLowerCase();
+        const rawLower = n.raw_content.toLowerCase();
+        const pathLower = n.file_path.toLowerCase();
+        const hit = terms.every(
+          (term) =>
+            titleLower.includes(term) ||
+            excerptLower.includes(term) ||
+            rawLower.includes(term) ||
+            pathLower.includes(term) ||
+            n.tags.some((t) => t.toLowerCase().includes(term))
+        );
         if (!hit) return false;
       }
       return true;
     });
-  }, [notes, noteTypeFilter, selectedTag, query]);
+
+    const sorted = [...filtered];
+    if (sortMode === "alpha") {
+      sorted.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (sortMode === "opened") {
+      sorted.sort((a, b) =>
+        (b.last_opened_at || b.updated_at).localeCompare(a.last_opened_at || a.updated_at)
+      );
+    } else {
+      sorted.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    }
+    return sorted;
+  }, [notes, noteTypeFilter, selectedTag, query, sortMode]);
 
   return (
     <SafeAreaView className="flex-1 bg-canvas" edges={["top"]}>
@@ -86,7 +109,11 @@ export default function NotesScreen() {
         <View className="flex-row items-center justify-between">
           <View>
             <Text variant="display">Notes</Text>
-            <Text variant="caption">{notes.length} offline Markdown notes</Text>
+            <Text variant="caption">
+              {filteredNotes.length === notes.length
+                ? `${notes.length} offline Markdown notes`
+                : `${filteredNotes.length} of ${notes.length} notes matching`}
+            </Text>
           </View>
           <View className="flex-row items-center gap-2">
             <ConnectionPill compact />
@@ -104,9 +131,39 @@ export default function NotesScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Filter notes locally..."
+            placeholder="Search titles, Markdown content, #tags..."
             placeholderTextColor={palette.muted}
             className="flex-1 text-[14px] text-ink"
+          />
+          {query ? (
+            <Pressable onPress={() => setQuery("")} className="p-0.5">
+              <X size={15} color={palette.muted} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {/* Sort pills */}
+        <View className="flex-row items-center gap-1.5">
+          <Text variant="caption" className="mr-1">
+            Sort:
+          </Text>
+          <Chip
+            label="Updated"
+            selected={sortMode === "updated"}
+            variant="amber"
+            onPress={() => setSortMode("updated")}
+          />
+          <Chip
+            label="Opened"
+            selected={sortMode === "opened"}
+            variant="amber"
+            onPress={() => setSortMode("opened")}
+          />
+          <Chip
+            label="A–Z"
+            selected={sortMode === "alpha"}
+            variant="amber"
+            onPress={() => setSortMode("alpha")}
           />
         </View>
 

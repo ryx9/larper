@@ -32,9 +32,25 @@ export interface NoteSummary {
   note_type: NoteType | string;
   tags: string[];
   excerpt: string;
+  raw_content?: string | null;
   created_at: string;
   updated_at: string;
   revision: number;
+}
+
+export interface ApiTokenSummary {
+  id: number;
+  name: string;
+  token_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  is_active: boolean;
+}
+
+export interface ApiTokenCreateResponse extends ApiTokenSummary {
+  token: string;
+  pairing_uri: string;
 }
 
 export interface NoteDetail extends NoteSummary {

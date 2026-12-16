@@ -178,7 +178,7 @@ export class SyncEngine {
     if (pullRemote) {
       try {
         const [notes, tasks] = await Promise.all([
-          client.listNotes({ limit: 500 }),
+          client.listNotes({ limit: 500, include_content: true }),
           client.listTasks({ status: "all", limit: 500 }),
         ]);
 

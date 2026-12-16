@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { Edit3, Eye, Link2, Save, Trash2 } from "lucide-react-native";
-import React, { useEffect, useState } from "react";
+import { Edit3, Eye, Link2, Save, Search, Trash2, X } from "lucide-react-native";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -41,6 +41,8 @@ export default function NoteDetailScreen() {
   const [draftTitle, setDraftTitle] = useState("");
   const [draftContent, setDraftContent] = useState("");
   const [saving, setSaving] = useState(false);
+  const [showFind, setShowFind] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
 
   useEffect(() => {
     if (!ready || !repository || !id) return;
@@ -93,6 +95,19 @@ export default function NoteDetailScreen() {
     // Only log view when opening a new note id
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?.local_id]);
+
+  const inNoteMatches = useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q || !note) return [];
+    const lines = (isEditing ? draftContent : note.raw_content).split("\n");
+    const hits: Array<{ lineNum: number; text: string }> = [];
+    lines.forEach((line, idx) => {
+      if (line.toLowerCase().includes(q)) {
+        hits.push({ lineNum: idx + 1, text: line.trim() });
+      }
+    });
+    return hits;
+  }, [findQuery, note, isEditing, draftContent]);
 
   const handleSave = async () => {
     if (!note) return;
@@ -183,6 +198,15 @@ export default function NoteDetailScreen() {
           headerRight: () => (
             <View className="flex-row items-center gap-2">
               <Pressable
+                onPress={() => setShowFind((v) => !v)}
+                className="rounded-xl border border-border bg-surface p-1.5"
+              >
+                <Search
+                  size={16}
+                  color={showFind ? palette.sage : palette.secondary}
+                />
+              </Pressable>
+              <Pressable
                 onPress={() => {
                   if (isEditing) {
                     void handleSave();
@@ -227,6 +251,56 @@ export default function NoteDetailScreen() {
           ),
         }}
       />
+
+      {showFind ? (
+        <View className="gap-2 border-b border-border bg-surface px-4 py-2.5">
+          <View className="flex-row items-center gap-2 rounded-xl border border-border bg-elevated px-3 py-1.5">
+            <Search size={15} color={palette.sage} />
+            <TextInput
+              value={findQuery}
+              onChangeText={setFindQuery}
+              placeholder="Find inside this note..."
+              placeholderTextColor={palette.muted}
+              autoFocus
+              className="flex-1 text-sm text-ink"
+            />
+            {findQuery ? (
+              <Badge
+                label={`${inNoteMatches.length} hit${inNoteMatches.length === 1 ? "" : "s"}`}
+                variant={inNoteMatches.length > 0 ? "sage" : "default"}
+              />
+            ) : null}
+            <Pressable
+              onPress={() => {
+                setShowFind(false);
+                setFindQuery("");
+              }}
+            >
+              <X size={16} color={palette.secondary} />
+            </Pressable>
+          </View>
+
+          {findQuery.trim() && inNoteMatches.length > 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View className="flex-row gap-2">
+                {inNoteMatches.slice(0, 8).map((m) => (
+                  <View
+                    key={`${m.lineNum}-${m.text.slice(0, 12)}`}
+                    className="max-w-[240px] rounded-lg border border-border bg-elevated px-2.5 py-1.5"
+                  >
+                    <Text className="text-[10px] font-bold text-sage">
+                      Line {m.lineNum}
+                    </Text>
+                    <Text variant="caption" numberOfLines={1}>
+                      {m.text}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          ) : null}
+        </View>
+      ) : null}
 
       <ScrollView
         className="flex-1"

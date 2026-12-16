@@ -1,6 +1,24 @@
-import { RefreshCw, ShieldCheck, SunMoon } from "lucide-react-native";
-import React, { useEffect, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import * as Clipboard from "expo-clipboard";
+import { useRouter } from "expo-router";
+import {
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  HelpCircle,
+  KeyRound,
+  LayoutGrid,
+  Plus,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  SunMoon,
+  Trash2,
+  X,
+} from "lucide-react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
 
 import { isTailscaleHttpsUrl } from "@/api/credentials";
 import { ConflictBanner } from "@/components/ConflictBanner";
@@ -11,9 +29,12 @@ import { Chip, Input } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
 import { formatRelativeTime } from "@/lib/markdown";
 import { useApp } from "@/providers/AppProvider";
+import type { ApiTokenCreateResponse, ApiTokenSummary } from "@/types/api";
 
 export default function SettingsScreen() {
+  const router = useRouter();
   const {
+    client,
     settings,
     isServerReachable,
     isSyncing,
@@ -26,6 +47,7 @@ export default function SettingsScreen() {
     palette,
     setThemeMode,
     updateConnectionSettings,
+    applyPairingPayload,
     testServerConnection,
     triggerSync,
   } = useApp();
@@ -36,10 +58,72 @@ export default function SettingsScreen() {
   const [probeOk, setProbeOk] = useState<boolean | null>(null);
   const [testing, setTesting] = useState(false);
 
+  const [showTokenHelp, setShowTokenHelp] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanHandled, setScanHandled] = useState(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+
+  const [tokens, setTokens] = useState<ApiTokenSummary[]>([]);
+  const [loadingTokens, setLoadingTokens] = useState(false);
+  const [newDeviceName, setNewDeviceName] = useState("");
+  const [mintedToken, setMintedToken] = useState<ApiTokenCreateResponse | null>(null);
+
   useEffect(() => {
     setServerUrl(settings.serverUrl);
     setApiToken(settings.apiToken);
   }, [settings.serverUrl, settings.apiToken]);
+
+  const loadTokens = useCallback(async () => {
+    if (!client || !isServerReachable) {
+      setTokens([]);
+      return;
+    }
+    setLoadingTokens(true);
+    try {
+      const list = await client.listTokens();
+      setTokens(list);
+    } catch {
+      // Older server or unauthenticated
+    } finally {
+      setLoadingTokens(false);
+    }
+  }, [client, isServerReachable]);
+
+  useEffect(() => {
+    void loadTokens();
+  }, [loadTokens]);
+
+  const handleOpenScanner = async () => {
+    if (!cameraPermission?.granted) {
+      const granted = await requestCameraPermission();
+      if (!granted.granted) {
+        Alert.alert(
+          "Camera Permission Required",
+          "Allow camera access to scan the QR code printed by `python api_server.py --pair` on your laptop."
+        );
+        return;
+      }
+    }
+    setScanHandled(false);
+    setScannerOpen(true);
+  };
+
+  const handleBarcodeScanned = async (event: { data: string }) => {
+    if (scanHandled) return;
+    setScanHandled(true);
+    setScannerOpen(false);
+    setTesting(true);
+    try {
+      const result = await applyPairingPayload(event.data);
+      setProbeOk(result.ok);
+      setProbeMessage(result.message);
+      if (result.ok) {
+        void loadTokens();
+      }
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const handleTest = async () => {
     setTesting(true);
@@ -47,6 +131,7 @@ export default function SettingsScreen() {
       const res = await testServerConnection({ serverUrl, apiToken });
       setProbeOk(res.ok);
       setProbeMessage(res.message);
+      if (res.ok) void loadTokens();
     } finally {
       setTesting(false);
     }
@@ -62,9 +147,52 @@ export default function SettingsScreen() {
           ? "Saved credentials securely & synced with laptop"
           : "Saved settings, but could not reach laptop right now"
       );
+      if (ok) void loadTokens();
     } finally {
       setTesting(false);
     }
+  };
+
+  const handleMintToken = async () => {
+    if (!client) return;
+    const label = newDeviceName.trim() || "Android Companion";
+    try {
+      const created = await client.createToken(label);
+      setMintedToken(created);
+      setNewDeviceName("");
+      void loadTokens();
+    } catch (err) {
+      Alert.alert(
+        "Could not create device token",
+        err instanceof Error ? err.message : "Failed to create token"
+      );
+    }
+  };
+
+  const handleRevokeToken = (tok: ApiTokenSummary) => {
+    if (!client) return;
+    Alert.alert(
+      "Revoke Device Token",
+      `Revoke "${tok.name}" (${tok.token_prefix}…)? That device will lose API access until re-paired.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Revoke",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              await client.revokeToken(tok.id);
+              void loadTokens();
+            })();
+          },
+        },
+      ]
+    );
+  };
+
+  const handleCopy = async (text: string, label: string) => {
+    await Clipboard.setStringAsync(text);
+    Alert.alert("Copied", `${label} copied to clipboard.`);
   };
 
   return (
@@ -73,7 +201,7 @@ export default function SettingsScreen() {
       contentContainerClassName="gap-4 px-4 pb-12 pt-3"
       keyboardShouldPersistTaps="handled"
     >
-      {/* Tailscale Connection */}
+      {/* Tailscale Connection + QR Pairing */}
       <Card className="gap-3.5">
         <CardHeader className="mb-0">
           <View className="flex-row items-center gap-2">
@@ -85,6 +213,22 @@ export default function SettingsScreen() {
             variant={isServerReachable ? "sage" : "default"}
           />
         </CardHeader>
+
+        {/* One-tap QR Pairing CTA */}
+        <Pressable
+          onPress={() => void handleOpenScanner()}
+          className="flex-row items-center gap-3 rounded-2xl border border-sage/40 bg-sage-soft px-3.5 py-3 active:opacity-85"
+        >
+          <View className="h-10 w-10 items-center justify-center rounded-xl bg-sage">
+            <QrCode size={20} color="#FFFFFF" />
+          </View>
+          <View className="flex-1">
+            <Text className="font-semibold text-ink">Scan Laptop Pairing QR</Text>
+            <Text variant="caption">
+              Run `python api_server.py --pair` on your laptop and scan the terminal QR
+            </Text>
+          </View>
+        </Pressable>
 
         <Input
           label="Tailscale Serve HTTPS URL"
@@ -105,15 +249,51 @@ export default function SettingsScreen() {
         ) : null}
 
         <Input
-          label="Bearer Token (Optional)"
+          label="API Token (Bearer Secret)"
           value={apiToken}
           onChangeText={setApiToken}
-          placeholder="LARPER_API_TOKEN from laptop .env"
+          placeholder="larp_... (auto-filled by QR scan)"
           secureTextEntry
           autoCapitalize="none"
           autoCorrect={false}
           hint="Stored encrypted in Android Keystore via expo-secure-store."
         />
+
+        {/* Token Explanation Accordion */}
+        <Pressable
+          onPress={() => setShowTokenHelp((v) => !v)}
+          className="flex-row items-center justify-between rounded-xl border border-border bg-elevated px-3 py-2"
+        >
+          <View className="flex-row items-center gap-2">
+            <HelpCircle size={15} color={palette.sage} />
+            <Text className="text-xs font-semibold text-ink">
+              What is LARPER_API_TOKEN?
+            </Text>
+          </View>
+          {showTokenHelp ? (
+            <ChevronUp size={15} color={palette.secondary} />
+          ) : (
+            <ChevronDown size={15} color={palette.secondary} />
+          )}
+        </Pressable>
+
+        {showTokenHelp ? (
+          <View className="gap-1.5 rounded-xl border border-border bg-elevated p-3">
+            <Text variant="caption" className="leading-[18px] text-secondary">
+              • Tailscale encrypts your network tunnel, while the API token is an extra
+              device secret required in the Authorization header so only paired devices
+              can read or edit your notes.
+            </Text>
+            <Text variant="caption" className="leading-[18px] text-secondary">
+              • On first run, your laptop automatically generates a random `larp_...`
+              device token, stores only its SHA-256 hash in SQLite, and prints a pairing
+              QR in your terminal (`python api_server.py --pair`).
+            </Text>
+            <Text variant="caption" className="leading-[18px] text-secondary">
+              • Optionally you can still override it via `LARPER_API_TOKEN` env var.
+            </Text>
+          </View>
+        ) : null}
 
         {probeMessage ? (
           <Badge
@@ -142,6 +322,120 @@ export default function SettingsScreen() {
           />
         </View>
       </Card>
+
+      {/* Android Home Screen Widgets */}
+      <Pressable
+        onPress={() => router.push("/widgets")}
+        className="flex-row items-center gap-3 rounded-2xl border border-border bg-surface p-4 active:opacity-85"
+      >
+        <View className="h-10 w-10 items-center justify-center rounded-xl bg-amber-soft">
+          <LayoutGrid size={19} color={palette.amber} />
+        </View>
+        <View className="flex-1">
+          <Text variant="h3">Home Screen Widget Studio</Text>
+          <Text variant="caption">
+            Customize cute Material You & pastel widgets for your Android launcher
+          </Text>
+        </View>
+      </Pressable>
+
+      {/* Paired Devices (Token Management) */}
+      {isServerReachable ? (
+        <Card className="gap-3">
+          <CardHeader className="mb-0">
+            <View className="flex-row items-center gap-2">
+              <KeyRound size={17} color={palette.sage} />
+              <Text variant="h2">Paired Devices</Text>
+            </View>
+            <Badge
+              label={loadingTokens ? "Loading..." : `${tokens.length} keys`}
+              variant="default"
+            />
+          </CardHeader>
+
+          <View className="flex-row items-center gap-2">
+            <View className="flex-1">
+              <Input
+                value={newDeviceName}
+                onChangeText={setNewDeviceName}
+                placeholder="New device name (e.g. Pixel 9)"
+              />
+            </View>
+            <Button
+              label="Mint"
+              size="md"
+              variant="sage"
+              icon={<Plus size={15} color="#FFFFFF" />}
+              onPress={() => void handleMintToken()}
+            />
+          </View>
+
+          {mintedToken ? (
+            <View className="gap-2 rounded-xl border border-sage/40 bg-sage-soft p-3">
+              <Text className="text-xs font-bold text-ink">
+                New token created for {mintedToken.name} (shown once)
+              </Text>
+              <Text className="font-mono text-[11px] text-secondary" numberOfLines={2}>
+                {mintedToken.token}
+              </Text>
+              <View className="flex-row gap-2">
+                <Button
+                  label="Copy Token"
+                  size="sm"
+                  variant="secondary"
+                  icon={<Copy size={13} color={palette.ink} />}
+                  onPress={() => void handleCopy(mintedToken.token, "Device token")}
+                />
+                {mintedToken.pairing_uri ? (
+                  <Button
+                    label="Copy Pairing URI"
+                    size="sm"
+                    variant="secondary"
+                    icon={<Copy size={13} color={palette.ink} />}
+                    onPress={() =>
+                      void handleCopy(mintedToken.pairing_uri || "", "Pairing URI")
+                    }
+                  />
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {tokens.length === 0 ? (
+            <Text variant="caption">
+              No device tokens listed yet. Run `python api_server.py --pair` or tap Mint.
+            </Text>
+          ) : (
+            <View className="gap-2">
+              {tokens.map((tok) => (
+                <View
+                  key={tok.id}
+                  className="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3 py-2.5"
+                >
+                  <View className="flex-1 flex-row items-center gap-2.5">
+                    <Smartphone size={16} color={palette.sage} />
+                    <View className="flex-1">
+                      <Text className="text-sm font-semibold text-ink">{tok.name}</Text>
+                      <Text variant="caption">
+                        {tok.token_prefix}… •{" "}
+                        {tok.last_used_at
+                          ? `Used ${formatRelativeTime(tok.last_used_at)}`
+                          : "Never used"}
+                      </Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    onPress={() => handleRevokeToken(tok)}
+                    className="rounded-lg p-1.5 active:opacity-70"
+                  >
+                    <Trash2 size={15} color={palette.danger} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          )}
+        </Card>
+      ) : null}
 
       {/* Appearance */}
       <Card className="gap-3">
@@ -249,6 +543,38 @@ export default function SettingsScreen() {
           </Text>
         )}
       </Card>
+
+      {/* QR Code Scanner Modal */}
+      <Modal
+        visible={scannerOpen}
+        animationType="slide"
+        onRequestClose={() => setScannerOpen(false)}
+      >
+        <View className="flex-1 bg-black">
+          <CameraView
+            style={{ flex: 1 }}
+            facing="back"
+            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+            onBarcodeScanned={(res) => void handleBarcodeScanned(res)}
+          />
+          <View className="absolute inset-x-0 top-12 flex-row items-center justify-between px-5">
+            <View className="rounded-full bg-black/70 px-4 py-2">
+              <Text className="text-sm font-semibold text-white">
+                Point camera at laptop terminal QR
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => setScannerOpen(false)}
+              className="h-10 w-10 items-center justify-center rounded-full bg-black/70"
+            >
+              <X size={20} color="#FFFFFF" />
+            </Pressable>
+          </View>
+          <View className="pointer-events-none absolute inset-0 items-center justify-center">
+            <View className="h-60 w-60 rounded-3xl border-2 border-white/80" />
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }

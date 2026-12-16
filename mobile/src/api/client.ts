@@ -143,6 +143,7 @@ export class LarperApiClient {
     q?: string;
     limit?: number;
     offset?: number;
+    include_content?: boolean;
   }): Promise<NoteSummary[]> {
     const qs = new URLSearchParams();
     if (params?.tag) qs.set("tag", params.tag);
@@ -150,7 +151,25 @@ export class LarperApiClient {
     if (params?.q) qs.set("q", params.q);
     qs.set("limit", String(params?.limit ?? 300));
     if (params?.offset) qs.set("offset", String(params.offset));
+    if (params?.include_content) qs.set("include_content", "true");
     return this.request<NoteSummary[]>(`/api/notes?${qs.toString()}`);
+  }
+
+  async listTokens(): Promise<import("@/types/api").ApiTokenSummary[]> {
+    return this.request<import("@/types/api").ApiTokenSummary[]>("/api/tokens");
+  }
+
+  async createToken(name: string): Promise<import("@/types/api").ApiTokenCreateResponse> {
+    return this.request<import("@/types/api").ApiTokenCreateResponse>("/api/tokens", {
+      method: "POST",
+      body: { name },
+    });
+  }
+
+  async revokeToken(tokenId: number): Promise<{ revoked: boolean; id: number }> {
+    return this.request<{ revoked: boolean; id: number }>(`/api/tokens/${tokenId}`, {
+      method: "DELETE",
+    });
   }
 
   async getNote(noteId: number): Promise<NoteDetail> {
