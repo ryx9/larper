@@ -132,6 +132,23 @@ uv run python main.py
 
 If the app starts successfully, it will begin watching `ACTIVE_FOLDER` for markdown changes and ingest new content.
 
+### 📱 LARPer Mobile & FastAPI Companion (Tailscale)
+
+You can also access LARPer from Android over private **Tailscale Serve** HTTPS using the Expo companion app in [`mobile/`](mobile/) and the FastAPI server (`api_server.py`):
+
+```bash
+# 1. Start the laptop REST + sync server (or run `uv run python main.py --with-api`)
+uv run python api_server.py
+
+# 2. Expose privately over Tailscale Serve (HTTPS on port 8443)
+./scripts/start_tailscale_serve.sh
+
+# 3. Start the mobile app
+cd mobile && npx expo start
+```
+
+See [docs/MOBILE_SETUP.md](docs/MOBILE_SETUP.md) for full Android and Tailscale configuration details.
+
 ---
 
 ## 📝 Markdown Parsing and Task Support
