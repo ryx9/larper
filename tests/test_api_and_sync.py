@@ -380,10 +380,13 @@ def test_workspace_reconciliation_pagination_and_sync_status(api_client, tmp_pat
     pages_dir.mkdir(exist_ok=True)
     journals_dir.mkdir(exist_ok=True)
 
-    # Repo docs / README outside pages/ and journals/ must NOT be indexed as notes
-    (tmp_path / "README.md").write_text("# Project README\nNot a user note", encoding="utf-8")
+    # Repo docs / README outside pages/ and journals/ must NOT be indexed as notes,
+    # and any legacy DB row pointing to them should be soft-deleted automatically.
+    readme_file = tmp_path / "README.md"
+    readme_file.write_text("# Project README\nNot a user note", encoding="utf-8")
     (tmp_path / "docs").mkdir(exist_ok=True)
     (tmp_path / "docs" / "GUIDE.md").write_text("# Guide\nIgnore me", encoding="utf-8")
+    asyncio.run(notes_service.parse_and_persist_note(readme_file, event_type="created", schedule_embeddings=False))
 
     # External notes created directly on laptop disk
     disk_note = pages_dir / "Laptop-Note.md"
@@ -421,7 +424,7 @@ def test_workspace_reconciliation_pagination_and_sync_status(api_client, tmp_pat
     notes_service._workspace_scan_times.clear()
     status_after_edit = api_client.get("/api/sync/status").json()
     assert status_after_edit["note_count"] == 2
-    assert status_after_edit["deleted_note_count"] == 0
+    assert status_after_edit["deleted_note_count"] == 1
     assert status_after_edit["last_task_updated_at"] is not None
 
     refreshed = api_client.get("/api/notes", params={"include_content": True}).json()
@@ -433,7 +436,7 @@ def test_workspace_reconciliation_pagination_and_sync_status(api_client, tmp_pat
     notes_service._workspace_scan_times.clear()
     status_after_del = api_client.get("/api/sync/status").json()
     assert status_after_del["note_count"] == 1
-    assert status_after_del["deleted_note_count"] == 1
+    assert status_after_del["deleted_note_count"] == 2
 
     # Direct sync_workspace_files also re-indexes cleanly if file returns
     disk_note.write_text("# Laptop Note\n\nRestored note\n", encoding="utf-8")

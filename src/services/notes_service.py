@@ -212,22 +212,20 @@ async def sync_workspace_files(
                 continue
             p = Path(abs_path)
             try:
-                rel = p.resolve().relative_to(base)
+                p.resolve().relative_to(base)
             except (ValueError, OSError):
                 continue
-            if rel.parts and rel.parts[0] in ("pages", "journals") and p.suffix.lower() == ".md":
-                if not p.exists():
-                    missing_ids.append(int(existing["id"]))
+            missing_ids.append(int(existing["id"]))
 
         if missing_ids:
             placeholders = ",".join("?" * len(missing_ids))
             async with get_connection() as conn:
                 await conn.execute(
-                    f"UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id IN ({placeholders}) AND deleted_at IS NULL",
+                    f"UPDATE notes SET deleted_at = ?, updated_at = ?, revision = COALESCE(revision, 1) + 1 WHERE id IN ({placeholders}) AND deleted_at IS NULL",
                     [now, now, *missing_ids],
                 )
                 await conn.execute(
-                    f"UPDATE tasks SET is_deleted = 1, updated_at = ? WHERE note_id IN ({placeholders}) AND is_deleted = 0",
+                    f"UPDATE tasks SET is_deleted = 1, updated_at = ?, revision = COALESCE(revision, 1) + 1 WHERE note_id IN ({placeholders}) AND is_deleted = 0",
                     [now, *missing_ids],
                 )
                 await conn.commit()
