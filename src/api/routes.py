@@ -118,10 +118,12 @@ async def list_notes(
     tag: str | None = Query(default=None),
     note_type: str | None = Query(default=None),
     q: str | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     include_content: bool = Query(default=False),
 ) -> list[dict]:
+    if offset == 0:
+        await notes_service.ensure_workspace_synced_recently(max_age_seconds=5.0)
     return await notes_service.list_notes(
         tag=tag,
         note_type=note_type,
@@ -313,8 +315,11 @@ async def list_tasks(
     due_after: str | None = Query(default=None),
     overdue: bool = Query(default=False),
     q: str | None = Query(default=None),
-    limit: int = Query(default=300, ge=1, le=500),
+    limit: int = Query(default=300, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
 ) -> list[dict]:
+    if offset == 0:
+        await notes_service.ensure_workspace_synced_recently(max_age_seconds=5.0)
     return await tasks_service.list_tasks(
         status=status_filter,
         priority=priority,
@@ -324,6 +329,7 @@ async def list_tasks(
         overdue_only=overdue,
         q=q,
         limit=limit,
+        offset=offset,
     )
 
 

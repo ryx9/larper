@@ -129,29 +129,127 @@ async def parse_and_persist_note(
     return await get_note(note_id)
 
 
-async def sync_workspace_files(*, schedule_embeddings: bool = False) -> int:
-    """Ensure all markdown files in ACTIVE_FOLDER exist in SQLite."""
+import time
+
+_workspace_scan_times: dict[str, float] = {}
+_workspace_scan_active: set[str] = set()
+
+
+def _parse_iso_epoch(raw: str | None) -> float:
+    if not raw:
+        return 0.0
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except (ValueError, TypeError):
+        return 0.0
+
+
+async def sync_workspace_files(
+    *,
+    schedule_embeddings: bool = False,
+    cleanup_missing: bool = True,
+) -> int:
+    """Reconcile markdown files in pages/ and journals/ with SQLite (new, edited, deleted)."""
     files = iter_markdown_files()
-    if not files:
-        return 0
+    base = get_active_folder()
 
     async with get_connection() as conn:
         cursor = await conn.execute(
-            "SELECT file_path, updated_at FROM notes WHERE deleted_at IS NULL"
+            "SELECT id, file_path, raw_content, updated_at, deleted_at FROM notes"
         )
-        known = {row["file_path"]: row["updated_at"] for row in await cursor.fetchall()}
+        rows = await cursor.fetchall()
 
-    indexed = 0
+    known_by_path: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        try:
+            key = str(Path(r["file_path"]).resolve())
+        except OSError:
+            key = str(r["file_path"])
+        known_by_path[key] = dict(r)
+
+    disk_paths: set[str] = set()
+    changed = 0
     for fp in files:
         abs_path = str(fp.resolve())
-        if abs_path not in known:
+        disk_paths.add(abs_path)
+        existing = known_by_path.get(abs_path)
+        if not existing or existing["deleted_at"] is not None:
             await parse_and_persist_note(
                 fp,
                 event_type="created",
                 schedule_embeddings=schedule_embeddings,
             )
-            indexed += 1
-    return indexed
+            changed += 1
+            continue
+
+        try:
+            mtime = fp.stat().st_mtime
+        except OSError:
+            continue
+        db_epoch = _parse_iso_epoch(existing.get("updated_at"))
+        if mtime > db_epoch + 2.0:
+            try:
+                disk_text = fp.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if disk_text != (existing.get("raw_content") or ""):
+                await parse_and_persist_note(
+                    fp,
+                    disk_text,
+                    event_type="modified",
+                    schedule_embeddings=schedule_embeddings,
+                )
+                changed += 1
+
+    if cleanup_missing:
+        missing_ids: list[int] = []
+        now = _utc_now()
+        for abs_path, existing in known_by_path.items():
+            if existing["deleted_at"] is not None or abs_path in disk_paths:
+                continue
+            p = Path(abs_path)
+            try:
+                rel = p.resolve().relative_to(base)
+            except (ValueError, OSError):
+                continue
+            if rel.parts and rel.parts[0] in ("pages", "journals") and p.suffix.lower() == ".md":
+                if not p.exists():
+                    missing_ids.append(int(existing["id"]))
+
+        if missing_ids:
+            placeholders = ",".join("?" * len(missing_ids))
+            async with get_connection() as conn:
+                await conn.execute(
+                    f"UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id IN ({placeholders}) AND deleted_at IS NULL",
+                    [now, now, *missing_ids],
+                )
+                await conn.execute(
+                    f"UPDATE tasks SET is_deleted = 1, updated_at = ? WHERE note_id IN ({placeholders}) AND is_deleted = 0",
+                    [now, *missing_ids],
+                )
+                await conn.commit()
+            changed += len(missing_ids)
+
+    return changed
+
+
+async def ensure_workspace_synced_recently(max_age_seconds: float = 5.0) -> int:
+    """Run a fast throttled workspace scan so disk edits reflect promptly on mobile."""
+    key = str(get_active_folder())
+    now_mono = time.monotonic()
+    last = _workspace_scan_times.get(key, 0.0)
+    if key in _workspace_scan_active or (now_mono - last) < max_age_seconds:
+        return 0
+    _workspace_scan_active.add(key)
+    try:
+        changed = await sync_workspace_files(schedule_embeddings=False, cleanup_missing=True)
+        _workspace_scan_times[key] = time.monotonic()
+        return changed
+    finally:
+        _workspace_scan_active.discard(key)
 
 
 def _excerpt_from_content(raw_content: str | None, max_len: int = 180) -> str:
@@ -204,15 +302,20 @@ def _serialize_note_row(
             raw_content = fp.read_text(encoding="utf-8")
         except OSError:
             pass
+    now = _utc_now()
+    created_at = row["created_at"] or row["updated_at"] or now
+    updated_at = row["updated_at"] or created_at
+    title = (row["title"] or "").strip() or fp.stem or "Untitled"
+    note_type = row["note_type"] if row["note_type"] in ("page", "journal") else "page"
     data: dict[str, Any] = {
         "id": row["id"],
         "file_path": display_path(row["file_path"]),
-        "title": row["title"],
-        "note_type": row["note_type"],
+        "title": title,
+        "note_type": note_type,
         "tags": tags or [],
         "excerpt": _excerpt_from_content(raw_content),
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
+        "created_at": str(created_at),
+        "updated_at": str(updated_at),
         "revision": row["revision"] if "revision" in row.keys() and row["revision"] is not None else 1,
     }
     if include_content:

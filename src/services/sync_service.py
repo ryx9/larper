@@ -338,20 +338,33 @@ async def _record_operation(
 
 
 async def get_sync_status() -> dict[str, Any]:
+    try:
+        await notes_service.ensure_workspace_synced_recently(max_age_seconds=5.0)
+    except Exception:
+        log.exception("Workspace reconciliation check failed during sync status")
+
     async with get_connection() as conn:
         n_cur = await conn.execute(
-            "SELECT COUNT(*) AS cnt, COALESCE(MAX(revision), 0) AS max_rev, MAX(updated_at) AS last_updated FROM notes WHERE deleted_at IS NULL"
+            """
+            SELECT
+                SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) AS cnt,
+                SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS deleted_cnt,
+                COALESCE(MAX(CASE WHEN deleted_at IS NULL THEN revision ELSE 0 END), 0) AS max_rev,
+                MAX(CASE WHEN deleted_at IS NULL THEN updated_at ELSE NULL END) AS last_updated
+            FROM notes
+            """
         )
         n_row = await n_cur.fetchone()
 
         t_cur = await conn.execute(
             """
             SELECT
-                SUM(CASE WHEN is_done = 0 THEN 1 ELSE 0 END) AS active_cnt,
-                SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END) AS done_cnt,
-                COALESCE(MAX(revision), 0) AS max_rev
+                SUM(CASE WHEN is_deleted = 0 AND is_done = 0 THEN 1 ELSE 0 END) AS active_cnt,
+                SUM(CASE WHEN is_deleted = 0 AND is_done = 1 THEN 1 ELSE 0 END) AS done_cnt,
+                SUM(CASE WHEN is_deleted = 1 THEN 1 ELSE 0 END) AS deleted_cnt,
+                COALESCE(MAX(CASE WHEN is_deleted = 0 THEN revision ELSE 0 END), 0) AS max_rev,
+                MAX(updated_at) AS last_updated
             FROM tasks
-            WHERE is_deleted = 0
             """
         )
         t_row = await t_cur.fetchone()
@@ -371,8 +384,11 @@ async def get_sync_status() -> dict[str, Any]:
         "note_count": int(n_row["cnt"] or 0),
         "active_task_count": int(t_row["active_cnt"] or 0),
         "completed_task_count": int(t_row["done_cnt"] or 0),
+        "deleted_note_count": int(n_row["deleted_cnt"] or 0),
+        "deleted_task_count": int(t_row["deleted_cnt"] or 0),
         "max_note_revision": int(n_row["max_rev"] or 0),
         "max_task_revision": int(t_row["max_rev"] or 0),
         "last_note_updated_at": n_row["last_updated"],
+        "last_task_updated_at": t_row["last_updated"],
         "recent_operations": ops,
     }

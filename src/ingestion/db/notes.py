@@ -62,7 +62,7 @@ async def upsert_note(
 async def delete_note(file_path: str) -> None:
     """Soft-delete a note by setting deleted_at timestamp, and purge its
     blocks from the FAISS vector index so searches never return stale results."""
-    now = datetime.datetime.utcnow().isoformat()
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     abs_path = str(Path(file_path).resolve())
     async with get_connection() as conn:
         # Collect block IDs *before* the soft-delete so we can purge them from
@@ -77,11 +77,16 @@ async def delete_note(file_path: str) -> None:
         block_ids_to_remove = [row["id"] for row in rows]
 
         await conn.execute(
-            "UPDATE notes SET deleted_at=? WHERE file_path=?", (now, abs_path)
+            """UPDATE notes
+               SET deleted_at=?, updated_at=?, revision=COALESCE(revision, 1) + 1
+               WHERE file_path=?""",
+            (now, now, abs_path),
         )
         await conn.execute(
-            "UPDATE tasks SET is_deleted=1, sync_status='local' WHERE note_id=(SELECT id FROM notes WHERE file_path=?) AND is_deleted=0",
-            (abs_path,),
+            """UPDATE tasks
+               SET is_deleted=1, sync_status='local', updated_at=?, revision=COALESCE(revision, 1) + 1
+               WHERE note_id=(SELECT id FROM notes WHERE file_path=?) AND is_deleted=0""",
+            (now, abs_path),
         )
         await conn.commit()
         print(f"--> [DB] Deleted note: {abs_path}")

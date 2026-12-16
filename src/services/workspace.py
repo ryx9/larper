@@ -135,22 +135,25 @@ def slugify_title(title: str) -> str:
 
 
 def iter_markdown_files(active_folder: Path | None = None) -> list[Path]:
-    """List all non-hidden markdown files in active_folder sorted by mtime desc."""
+    """List all non-hidden markdown files in pages/ and journals/ sorted by mtime desc."""
     base = (active_folder or get_active_folder()).resolve()
     files: list[tuple[float, Path]] = []
     if not base.exists():
         return []
-    for fp in base.rglob("*.md"):
-        try:
-            rel_parts = fp.relative_to(base).parts
-        except ValueError:
-            continue
-        if any(part.startswith(".") for part in rel_parts):
-            continue
-        if fp.is_file():
+
+    roots = [d for d in (base / "pages", base / "journals") if d.is_dir()]
+    for root in roots:
+        for fp in root.rglob("*.md"):
             try:
-                files.append((fp.stat().st_mtime, fp))
-            except OSError:
+                rel_parts = fp.relative_to(base).parts
+            except ValueError:
                 continue
+            if any(part.startswith(".") for part in rel_parts):
+                continue
+            if fp.is_file():
+                try:
+                    files.append((fp.stat().st_mtime, fp))
+                except OSError:
+                    continue
     files.sort(key=lambda item: item[0], reverse=True)
     return [fp for _, fp in files]

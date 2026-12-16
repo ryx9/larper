@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from src.ingestion.db.connection import get_connection
 
 
@@ -10,6 +12,7 @@ def _normalized_raw_text(value: str | None) -> str:
 
 async def insert_tasks(note_id: int, tasks: list) -> None:
     """Insert/update local tasks for a note."""
+    now = datetime.now(timezone.utc).isoformat()
     async with get_connection() as conn:
         # Null out block_id on ALL existing tasks for this note first —
         # blocks were just re-inserted with new rowids, so any surviving
@@ -59,21 +62,26 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     linked_row['tags'] != task.get('tags'),
                     linked_row['todoist_project_name'] != task.get('todoist_project_name'),
                 ))
+                linked_changed = linked_needs_sync or bool(linked_row['is_deleted'])
                 linked_sync_status = (
                     'local' if linked_needs_sync else linked_row['sync_status']
                 )
+                existing_rev = int(linked_row['revision'] or 1) if 'revision' in linked_row.keys() else 1
+                next_rev = existing_rev + 1 if linked_changed else existing_rev
+                existing_updated_at = linked_row['updated_at'] if 'updated_at' in linked_row.keys() else None
+                next_updated_at = now if (linked_changed or not existing_updated_at) else existing_updated_at
                 await conn.execute("""
                     UPDATE tasks SET note_id=?, block_id=?, raw_text=?, title=?,
                         is_done=?, is_deleted=0, due_date=?, todoist_due_timezone=?, priority=?, tags=?,
                         recurrence=?, start_date=?, todoist_project_name=?,
-                        sync_status=?
+                        sync_status=?, revision=?, updated_at=?
                     WHERE id=?
                 """, (
                     note_id, task['block_id'], task['raw_text'], title,
                     task['is_done'], task['due_date'], due_timezone, task.get('priority'),
                     task.get('tags'), task.get('recurrence'), task.get('start_date'),
                     task.get('todoist_project_name'), linked_sync_status,
-                    linked_row['id'],
+                    next_rev, next_updated_at, linked_row['id'],
                 ))
                 updated_count += 1
                 continue
@@ -96,20 +104,29 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     or old['tags'] != task.get('tags')
                     or old['todoist_project_name'] != task.get('todoist_project_name')
                 )
+                changed = (
+                    needs_sync
+                    or old['recurrence'] != task.get('recurrence')
+                    or old['start_date'] != task.get('start_date')
+                )
                 sync_status = 'local' if needs_sync else (old['sync_status'] or 'local')
+                existing_rev = int(old['revision'] or 1) if 'revision' in old.keys() else 1
+                next_rev = existing_rev + 1 if changed else existing_rev
+                existing_updated_at = old['updated_at'] if 'updated_at' in old.keys() else None
+                next_updated_at = now if (changed or not existing_updated_at) else existing_updated_at
 
                 await conn.execute("""
                     UPDATE tasks
                     SET block_id=?, raw_text=?, is_done=?, due_date=?, todoist_due_timezone=?,
                         priority=?, tags=?, recurrence=?, start_date=?,
-                        todoist_project_name=?, sync_status=?
+                        todoist_project_name=?, sync_status=?, revision=?, updated_at=?
                     WHERE id=?
                 """, (
                     task['block_id'], task['raw_text'], task['is_done'],
                     task['due_date'], due_timezone, task.get('priority'),
                     task.get('tags'), task.get('recurrence'),
                     task.get('start_date'), task.get('todoist_project_name'),
-                    sync_status, old['id'],
+                    sync_status, next_rev, next_updated_at, old['id'],
                 ))
                 updated_count += 1
             else:
@@ -117,14 +134,14 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     INSERT INTO tasks
                         (note_id, block_id, raw_text, title, is_done, due_date,
                          priority, tags, recurrence, start_date,
-                         todolist_id, todoist_project_name, sync_status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local')
+                         todolist_id, todoist_project_name, sync_status, revision, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', 1, ?)
                 """, (
                     note_id, task['block_id'], task['raw_text'], title,
                     task['is_done'], task['due_date'], task.get('priority'),
                     task.get('tags'), task.get('recurrence'),
                     task.get('start_date'), task.get('todoist_id'),
-                    task.get('todoist_project_name'),
+                    task.get('todoist_project_name'), now,
                 ))
                 inserted_count += 1
 
@@ -133,8 +150,11 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
         for title, row in existing_map.items():
             if title not in new_titles and row['id'] not in consumed_ids:
                 await conn.execute("""
-                    UPDATE tasks SET is_deleted=1, sync_status='local' WHERE id=?
-                """, (row['id'],))
+                    UPDATE tasks
+                    SET is_deleted=1, sync_status='local',
+                        revision=COALESCE(revision, 1) + 1, updated_at=?
+                    WHERE id=?
+                """, (now, row['id']))
                 deleted_count += 1
 
         await conn.commit()

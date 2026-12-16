@@ -147,6 +147,7 @@ async def list_tasks(
     overdue_only: bool = False,
     q: str | None = None,
     limit: int = 300,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     today = date.today().isoformat()
     conditions = ["t.is_deleted = 0", "(t.note_id IS NULL OR n.deleted_at IS NULL)"]
@@ -216,9 +217,9 @@ async def list_tasks(
             priority_group ASC,
             t.due_date ASC,
             t.id ASC
-        LIMIT ?
+        LIMIT ? OFFSET ?
     """
-    full_params = [today, today, today, *params, limit]
+    full_params = [today, today, today, *params, limit, offset]
     async with get_connection() as conn:
         cursor = await conn.execute(sql, full_params)
         rows = await cursor.fetchall()

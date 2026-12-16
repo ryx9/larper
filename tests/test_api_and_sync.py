@@ -369,3 +369,76 @@ def test_device_token_lifecycle_and_qr_pairing(api_client):
         == 200
     )
 
+
+def test_workspace_reconciliation_pagination_and_sync_status(api_client, tmp_path):
+    import asyncio
+    import os
+    import time
+
+    pages_dir = tmp_path / "pages"
+    journals_dir = tmp_path / "journals"
+    pages_dir.mkdir(exist_ok=True)
+    journals_dir.mkdir(exist_ok=True)
+
+    # Repo docs / README outside pages/ and journals/ must NOT be indexed as notes
+    (tmp_path / "README.md").write_text("# Project README\nNot a user note", encoding="utf-8")
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "GUIDE.md").write_text("# Guide\nIgnore me", encoding="utf-8")
+
+    # External notes created directly on laptop disk
+    disk_note = pages_dir / "Laptop-Note.md"
+    disk_note.write_text("# Laptop Note\n\n- [ ] Task from disk\n", encoding="utf-8")
+    journal_note = journals_dir / "2026_12_16.md"
+    journal_note.write_text("# Daily Log\n\n- [x] Done item\n", encoding="utf-8")
+
+    # Reset scan throttle & run reconciliation via /api/notes
+    notes_service._workspace_scan_times.clear()
+    fetched = api_client.get("/api/notes", params={"include_content": True}).json()
+    titles = {n["title"] for n in fetched}
+    assert "Laptop Note" in titles
+    assert "Daily Log" in titles
+    assert "Project README" not in titles
+    assert "Guide" not in titles
+    assert len(fetched) == 2
+
+    # Pagination on /api/notes and /api/tasks with offset & limit
+    page1 = api_client.get("/api/notes", params={"limit": 1, "offset": 0}).json()
+    page2 = api_client.get("/api/notes", params={"limit": 1, "offset": 1}).json()
+    assert len(page1) == 1
+    assert len(page2) == 1
+    assert page1[0]["id"] != page2[0]["id"]
+
+    t_page1 = api_client.get("/api/tasks", params={"status": "all", "limit": 1, "offset": 0}).json()
+    t_page2 = api_client.get("/api/tasks", params={"status": "all", "limit": 1, "offset": 1}).json()
+    assert len(t_page1) == 1
+    assert len(t_page2) == 1
+    assert t_page1[0]["id"] != t_page2[0]["id"]
+
+    # Edit disk_note externally with newer mtime -> picked up cleanly
+    disk_note.write_text("# Laptop Note\n\nUpdated paragraph on laptop\n", encoding="utf-8")
+    future = time.time() + 10
+    os.utime(disk_note, (future, future))
+    notes_service._workspace_scan_times.clear()
+    status_after_edit = api_client.get("/api/sync/status").json()
+    assert status_after_edit["note_count"] == 2
+    assert status_after_edit["deleted_note_count"] == 0
+    assert status_after_edit["last_task_updated_at"] is not None
+
+    refreshed = api_client.get("/api/notes", params={"include_content": True}).json()
+    edited = next(n for n in refreshed if n["title"] == "Laptop Note")
+    assert "Updated paragraph on laptop" in edited["raw_content"]
+
+    # Delete disk_note from disk -> soft-deleted on server and reflected in sync/status
+    disk_note.unlink()
+    notes_service._workspace_scan_times.clear()
+    status_after_del = api_client.get("/api/sync/status").json()
+    assert status_after_del["note_count"] == 1
+    assert status_after_del["deleted_note_count"] == 1
+
+    # Direct sync_workspace_files also re-indexes cleanly if file returns
+    disk_note.write_text("# Laptop Note\n\nRestored note\n", encoding="utf-8")
+    changed = asyncio.run(notes_service.sync_workspace_files(schedule_embeddings=False))
+    assert changed >= 1
+    assert api_client.get("/api/sync/status").json()["note_count"] == 2
+
+

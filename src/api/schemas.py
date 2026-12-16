@@ -204,9 +204,12 @@ class SyncStatusResponse(BaseModel):
     note_count: int = 0
     active_task_count: int = 0
     completed_task_count: int = 0
+    deleted_note_count: int = 0
+    deleted_task_count: int = 0
     max_note_revision: int = 0
     max_task_revision: int = 0
     last_note_updated_at: str | None = None
+    last_task_updated_at: str | None = None
     recent_operations: list[dict[str, Any]] = Field(default_factory=list)
 
 

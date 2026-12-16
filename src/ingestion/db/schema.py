@@ -189,6 +189,7 @@ async def init_db() -> None:
     """Initialize database schema — creates all tables and indices."""
     async with get_connection() as conn:
         print("--> [DB] Initializing database schema...")
+        await conn.execute("PRAGMA journal_mode=WAL;")
         await _create_notes_table(conn)
         await _migrate_notes_table(conn)
         await _create_blocks_table(conn)
