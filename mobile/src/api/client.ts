@@ -1,0 +1,228 @@
+import { normalizeServerUrl } from "@/api/credentials";
+import type {
+  AskHistoryTurn,
+  AskResponse,
+  HealthResponse,
+  NoteDetail,
+  NoteSummary,
+  OutboxOperationType,
+  SearchMode,
+  SearchResponse,
+  SyncOperationsResponse,
+  SyncStatusResponse,
+  TagSummary,
+  TaskItem,
+} from "@/types/api";
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly body?: unknown
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export class NetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NetworkError";
+  }
+}
+
+export interface ApiClientConfig {
+  baseUrl: string;
+  apiToken?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface SyncOpWireInput {
+  operation_id: string;
+  operation_type: OutboxOperationType;
+  payload: Record<string, unknown>;
+  created_at: string;
+  base_revision: number | null;
+}
+
+export class LarperApiClient {
+  private readonly baseUrl: string;
+  private readonly apiToken: string;
+  private readonly timeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(config: ApiClientConfig) {
+    this.baseUrl = normalizeServerUrl(config.baseUrl);
+    this.apiToken = (config.apiToken ?? "").trim();
+    this.timeoutMs = config.timeoutMs ?? 15_000;
+    this.fetchImpl = config.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  }
+
+  get isConfigured(): boolean {
+    return Boolean(this.baseUrl);
+  }
+
+  private async request<T>(
+    path: string,
+    options?: {
+      method?: string;
+      body?: unknown;
+      timeoutMs?: number;
+    }
+  ): Promise<T> {
+    if (!this.baseUrl) {
+      throw new NetworkError("Server URL is not configured");
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      options?.timeoutMs ?? this.timeoutMs
+    );
+
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (options?.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (this.apiToken) {
+      headers.Authorization = `Bearer ${this.apiToken}`;
+    }
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: options?.method ?? "GET",
+        headers,
+        body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === "AbortError"
+          ? "Request timed out reaching laptop over Tailscale"
+          : err instanceof Error
+          ? err.message
+          : "Network request failed";
+      throw new NetworkError(msg);
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    let parsed: unknown = null;
+    const text = await response.text();
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+    }
+
+    if (!response.ok) {
+      const detail =
+        typeof parsed === "object" && parsed !== null && "detail" in parsed
+          ? String((parsed as { detail: unknown }).detail)
+          : `HTTP ${response.status}`;
+      throw new ApiError(detail, response.status, parsed);
+    }
+
+    return parsed as T;
+  }
+
+  async health(): Promise<HealthResponse> {
+    return this.request<HealthResponse>("/api/health", { timeoutMs: 8_000 });
+  }
+
+  async listNotes(params?: {
+    tag?: string;
+    note_type?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<NoteSummary[]> {
+    const qs = new URLSearchParams();
+    if (params?.tag) qs.set("tag", params.tag);
+    if (params?.note_type) qs.set("note_type", params.note_type);
+    if (params?.q) qs.set("q", params.q);
+    qs.set("limit", String(params?.limit ?? 300));
+    if (params?.offset) qs.set("offset", String(params.offset));
+    return this.request<NoteSummary[]>(`/api/notes?${qs.toString()}`);
+  }
+
+  async getNote(noteId: number): Promise<NoteDetail> {
+    return this.request<NoteDetail>(`/api/notes/${noteId}`);
+  }
+
+  async getNoteByPath(filePath: string): Promise<NoteDetail> {
+    const qs = new URLSearchParams({ path: filePath });
+    return this.request<NoteDetail>(`/api/notes/by-path?${qs.toString()}`);
+  }
+
+  async listTags(): Promise<TagSummary[]> {
+    return this.request<TagSummary[]>("/api/tags");
+  }
+
+  async listTasks(params?: {
+    status?: "all" | "active" | "completed";
+    priority?: string;
+    tag?: string;
+    overdue?: boolean;
+    q?: string;
+    limit?: number;
+  }): Promise<TaskItem[]> {
+    const qs = new URLSearchParams();
+    qs.set("status", params?.status ?? "all");
+    if (params?.priority) qs.set("priority", params.priority);
+    if (params?.tag) qs.set("tag", params.tag);
+    if (params?.overdue) qs.set("overdue", "true");
+    if (params?.q) qs.set("q", params.q);
+    qs.set("limit", String(params?.limit ?? 400));
+    return this.request<TaskItem[]>(`/api/tasks?${qs.toString()}`);
+  }
+
+  async search(params: {
+    q: string;
+    mode?: SearchMode;
+    tag?: string | null;
+    k?: number;
+  }): Promise<SearchResponse> {
+    const qs = new URLSearchParams();
+    qs.set("q", params.q);
+    qs.set("mode", params.mode ?? "hybrid");
+    if (params.tag) qs.set("tag", params.tag);
+    qs.set("k", String(params.k ?? 12));
+    return this.request<SearchResponse>(`/api/search?${qs.toString()}`);
+  }
+
+  async ask(params: {
+    query: string;
+    history?: AskHistoryTurn[];
+    k?: number;
+  }): Promise<AskResponse> {
+    return this.request<AskResponse>("/api/ask", {
+      method: "POST",
+      body: {
+        query: params.query,
+        history: params.history ?? [],
+        k: params.k ?? 6,
+      },
+      timeoutMs: 45_000,
+    });
+  }
+
+  async syncOperations(operations: SyncOpWireInput[]): Promise<SyncOperationsResponse> {
+    return this.request<SyncOperationsResponse>("/api/sync/operations", {
+      method: "POST",
+      body: { operations },
+      timeoutMs: 25_000,
+    });
+  }
+
+  async getSyncStatus(): Promise<SyncStatusResponse> {
+    return this.request<SyncStatusResponse>("/api/sync/status");
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "LARPer",
+    "slug": "larper-mobile",
+    "version": "1.0.0",
+    "scheme": "larper",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#141516",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.larper.mobile"
+    },
+    "android": {
+      "package": "com.larper.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#141516",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-secure-store"
+    ]
+  }
+}

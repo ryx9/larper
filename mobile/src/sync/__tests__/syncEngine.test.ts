@@ -1,0 +1,490 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { LarperApiClient, NetworkError, type SyncOpWireInput } from "@/api/client";
+import { LarperRepository } from "@/db/repository";
+import { NodeSqliteAdapter } from "@/sync/__tests__/nodeSqliteAdapter";
+import { computeBackoffMs, MAX_BACKOFF_MS, SyncEngine } from "@/sync/syncEngine";
+import type { NoteDetail, SyncOperationOutcome, SyncStatusResponse, TaskItem } from "@/types/api";
+
+const tempDirs: string[] = [];
+
+function createTempDbPath(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "larper-mobile-test-"));
+  tempDirs.push(dir);
+  return path.join(dir, "test.db");
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+class MockLarperServer {
+  notes = new Map<number, NoteDetail>();
+  tasks = new Map<number, TaskItem>();
+  processedOps = new Map<string, SyncOperationOutcome>();
+  nextNoteId = 100;
+  nextTaskId = 500;
+  failSyncWithNetwork = false;
+  syncCallCount = 0;
+
+  syncStatus(): SyncStatusResponse {
+    const allTasks = Array.from(this.tasks.values());
+    return {
+      server_time: new Date().toISOString(),
+      note_count: this.notes.size,
+      active_task_count: allTasks.filter((t) => !t.is_done).length,
+      completed_task_count: allTasks.filter((t) => t.is_done).length,
+      max_note_revision: 1,
+      max_task_revision: 1,
+      last_note_updated_at: null,
+      recent_operations: [],
+    };
+  }
+
+  makeFetch(): typeof fetch {
+    return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.pathname === "/api/sync/operations" && method === "POST") {
+        this.syncCallCount += 1;
+        if (this.failSyncWithNetwork) {
+          throw new TypeError("Failed to fetch");
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          operations: SyncOpWireInput[];
+        };
+        const results: SyncOperationOutcome[] = [];
+        const clientNoteMap = new Map<string, number>();
+
+        for (const op of body.operations) {
+          const existing = this.processedOps.get(op.operation_id);
+          if (existing) {
+            results.push({ ...existing, duplicate: true });
+            continue;
+          }
+
+          const payload = { ...op.payload };
+          if (typeof payload.client_note_id === "string" && clientNoteMap.has(payload.client_note_id)) {
+            payload.note_id = clientNoteMap.get(payload.client_note_id);
+          }
+
+          let outcome: SyncOperationOutcome;
+          if (op.operation_type === "CREATE_NOTE") {
+            const id = this.nextNoteId++;
+            const now = new Date().toISOString();
+            const note: NoteDetail = {
+              id,
+              file_path: String(payload.file_path ?? `pages/note-${id}.md`),
+              title: String(payload.title ?? "Untitled"),
+              note_type: String(payload.note_type ?? "page"),
+              tags: [],
+              excerpt: String(payload.content ?? "").slice(0, 80),
+              raw_content: String(payload.content ?? ""),
+              backlinks: [],
+              created_at: now,
+              updated_at: now,
+              revision: 1,
+            };
+            this.notes.set(id, note);
+            if (typeof payload.client_id === "string") {
+              clientNoteMap.set(payload.client_id, id);
+            }
+            outcome = {
+              operation_id: op.operation_id,
+              operation_type: op.operation_type,
+              status: "applied",
+              entity_type: "note",
+              entity_id: id,
+              revision: 1,
+              entity: note as unknown as Record<string, unknown>,
+              duplicate: false,
+            };
+          } else if (op.operation_type === "UPDATE_NOTE") {
+            const noteId = Number(payload.note_id);
+            const current = this.notes.get(noteId);
+            if (!current) {
+              outcome = {
+                operation_id: op.operation_id,
+                operation_type: op.operation_type,
+                status: "rejected",
+                entity_type: "note",
+                error: "Note not found",
+              };
+            } else if (op.base_revision != null && op.base_revision !== current.revision) {
+              outcome = {
+                operation_id: op.operation_id,
+                operation_type: op.operation_type,
+                status: "conflict",
+                entity_type: "note",
+                entity_id: noteId,
+                expected_revision: op.base_revision,
+                current_revision: current.revision,
+                server_state: current as unknown as Record<string, unknown>,
+                error: "Revision conflict",
+              };
+            } else {
+              const updated: NoteDetail = {
+                ...current,
+                title: payload.title !== undefined ? String(payload.title) : current.title,
+                raw_content:
+                  payload.content !== undefined ? String(payload.content) : current.raw_content,
+                revision: current.revision + 1,
+                updated_at: new Date().toISOString(),
+              };
+              this.notes.set(noteId, updated);
+              outcome = {
+                operation_id: op.operation_id,
+                operation_type: op.operation_type,
+                status: "applied",
+                entity_type: "note",
+                entity_id: noteId,
+                revision: updated.revision,
+                entity: updated as unknown as Record<string, unknown>,
+              };
+            }
+          } else if (op.operation_type === "CREATE_TASK") {
+            const id = this.nextTaskId++;
+            const now = new Date().toISOString();
+            const task: TaskItem = {
+              id,
+              note_id: typeof payload.note_id === "number" ? payload.note_id : null,
+              file_path: typeof payload.file_path === "string" ? payload.file_path : null,
+              note_title: null,
+              title: String(payload.title ?? ""),
+              raw_text: `- [ ] ${String(payload.title ?? "")}`,
+              is_done: false,
+              is_overdue: false,
+              due_date: typeof payload.due_date === "string" ? payload.due_date : null,
+              due_label: null,
+              priority: (payload.priority as TaskItem["priority"]) ?? null,
+              tags: Array.isArray(payload.tags) ? (payload.tags as string[]) : [],
+              recurrence: null,
+              start_date: null,
+              sync_status: "synced",
+              revision: 1,
+              updated_at: now,
+            };
+            this.tasks.set(id, task);
+            outcome = {
+              operation_id: op.operation_id,
+              operation_type: op.operation_type,
+              status: "applied",
+              entity_type: "task",
+              entity_id: id,
+              revision: 1,
+              entity: task as unknown as Record<string, unknown>,
+            };
+          } else if (op.operation_type === "COMPLETE_TASK" || op.operation_type === "UPDATE_TASK") {
+            const taskId = Number(payload.task_id);
+            const current = this.tasks.get(taskId);
+            if (!current) {
+              outcome = {
+                operation_id: op.operation_id,
+                operation_type: op.operation_type,
+                status: "rejected",
+                entity_type: "task",
+                error: "Task not found",
+              };
+            } else if (op.base_revision != null && op.base_revision !== current.revision) {
+              outcome = {
+                operation_id: op.operation_id,
+                operation_type: op.operation_type,
+                status: "conflict",
+                entity_type: "task",
+                entity_id: taskId,
+                expected_revision: op.base_revision,
+                current_revision: current.revision,
+                server_state: current as unknown as Record<string, unknown>,
+                error: "Task revision conflict",
+              };
+            } else {
+              const updated: TaskItem = {
+                ...current,
+                title: payload.title !== undefined ? String(payload.title) : current.title,
+                is_done: payload.is_done !== undefined ? Boolean(payload.is_done) : current.is_done,
+                revision: current.revision + 1,
+                updated_at: new Date().toISOString(),
+              };
+              this.tasks.set(taskId, updated);
+              outcome = {
+                operation_id: op.operation_id,
+                operation_type: op.operation_type,
+                status: "applied",
+                entity_type: "task",
+                entity_id: taskId,
+                revision: updated.revision,
+                entity: updated as unknown as Record<string, unknown>,
+              };
+            }
+          } else {
+            outcome = {
+              operation_id: op.operation_id,
+              operation_type: op.operation_type,
+              status: "rejected",
+              error: `Unsupported ${op.operation_type}`,
+            };
+          }
+
+          this.processedOps.set(op.operation_id, outcome);
+          results.push(outcome);
+        }
+
+        return new Response(
+          JSON.stringify({
+            results,
+            server_time: new Date().toISOString(),
+            sync_status: this.syncStatus(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.pathname === "/api/notes" && method === "GET") {
+        return new Response(JSON.stringify(Array.from(this.notes.values())), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.pathname === "/api/tasks" && method === "GET") {
+        return new Response(JSON.stringify(Array.from(this.tasks.values())), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+    }) as typeof fetch;
+  }
+}
+
+describe("computeBackoffMs", () => {
+  it("grows exponentially and caps at 5 minutes", () => {
+    expect(computeBackoffMs(1)).toBe(2_000);
+    expect(computeBackoffMs(2)).toBe(4_000);
+    expect(computeBackoffMs(3)).toBe(8_000);
+    expect(computeBackoffMs(8)).toBe(256_000);
+    expect(computeBackoffMs(9)).toBe(MAX_BACKOFF_MS);
+    expect(computeBackoffMs(20)).toBe(MAX_BACKOFF_MS);
+  });
+});
+
+describe("LarperRepository + SyncEngine", () => {
+  it("persists offline creations and outbox across simulated app restart and syncs in order", async () => {
+    const dbPath = createTempDbPath();
+    const server = new MockLarperServer();
+    let online = false;
+
+    // Session 1: user creates note & linked task while offline
+    const db1 = new NodeSqliteAdapter(dbPath);
+    const repo1 = new LarperRepository(db1);
+    const { note } = await repo1.createNoteOffline({
+      title: "Architecture Spec",
+      content: "# Overview\nTailscale private sync #mobile",
+    });
+    const { task } = await repo1.createTaskOffline({
+      title: "Review outbox schema",
+      priority: "high",
+      noteLocalId: note.local_id,
+    });
+
+    expect(note.sync_status).toBe("pending");
+    expect(task.sync_status).toBe("pending");
+    expect(await repo1.countPendingOutbox()).toBe(2);
+
+    const engine1 = new SyncEngine({
+      repository: repo1,
+      getClient: () =>
+        new LarperApiClient({
+          baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+          fetchImpl: server.makeFetch(),
+        }),
+      isNetworkAvailable: async () => online,
+    });
+
+    const skipped = await engine1.syncAll();
+    expect(skipped.skippedReason).toBe("offline");
+    expect(await repo1.countPendingOutbox()).toBe(2);
+    db1.close();
+
+    // Session 2: app restarts from disk, connectivity returns
+    online = true;
+    const db2 = new NodeSqliteAdapter(dbPath);
+    const repo2 = new LarperRepository(db2);
+    expect(await repo2.countPendingOutbox()).toBe(2);
+
+    const engine2 = new SyncEngine({
+      repository: repo2,
+      getClient: () =>
+        new LarperApiClient({
+          baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+          fetchImpl: server.makeFetch(),
+        }),
+      isNetworkAvailable: async () => online,
+    });
+
+    const synced = await engine2.syncAll();
+    expect(synced.pushed).toBe(2);
+    expect(synced.conflicts).toBe(0);
+    expect(await repo2.countPendingOutbox()).toBe(0);
+
+    const refreshedNote = await repo2.getNoteById(note.local_id);
+    const refreshedTask = await repo2.getTaskById(task.local_id);
+    expect(refreshedNote?.server_id).toBe(100);
+    expect(refreshedNote?.sync_status).toBe("synced");
+    expect(refreshedTask?.server_id).toBe(500);
+    expect(refreshedTask?.note_id).toBe(100);
+    expect(refreshedTask?.sync_status).toBe("synced");
+    db2.close();
+  });
+
+  it("applies exponential backoff on network failures and avoids duplicate creation on retry", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    let nowMs = 1_000_000;
+
+    await repo.createNoteOffline({
+      title: "Flaky WiFi Note",
+      content: "Captured on train",
+    });
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: server.makeFetch(),
+    });
+    const engine = new SyncEngine({
+      repository: repo,
+      getClient: () => client,
+      now: () => nowMs,
+    });
+
+    server.failSyncWithNetwork = true;
+    const fail1 = await engine.syncAll({ ignoreBackoff: false });
+    expect(fail1.error).toBeTruthy();
+
+    let ops = await repo.listOutboxOperations();
+    expect(ops).toHaveLength(1);
+    expect(ops[0].retry_count).toBe(1);
+    expect(ops[0].status).toBe("retry_wait");
+
+    // Timer-driven run before backoff expiry skips sending
+    nowMs += 1_000;
+    const waitResult = await engine.syncAll({ ignoreBackoff: false });
+    expect(waitResult.skippedReason).toBe("backoff");
+
+    // Backoff expires, server recovers
+    nowMs += 2_000;
+    server.failSyncWithNetwork = false;
+    const okResult = await engine.syncAll({ ignoreBackoff: false });
+    expect(okResult.pushed).toBe(1);
+    expect(server.notes.size).toBe(1);
+
+    // Replaying same operation directly is idempotent
+    const replay = await client.syncOperations([
+      {
+        operation_id: ops[0].operation_id,
+        operation_type: ops[0].operation_type,
+        payload: ops[0].payload,
+        created_at: ops[0].created_at,
+        base_revision: ops[0].base_revision,
+      },
+    ]);
+    expect(replay.results[0].duplicate).toBe(true);
+    expect(server.notes.size).toBe(1);
+    db.close();
+  });
+
+  it("detects revision conflicts and supports Keep Mine and Use Server resolution", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+
+    const now = new Date().toISOString();
+    server.notes.set(42, {
+      id: 42,
+      file_path: "pages/roadmap.md",
+      title: "Roadmap",
+      note_type: "page",
+      tags: ["plan"],
+      excerpt: "Initial laptop text",
+      raw_content: "Initial laptop text",
+      backlinks: [],
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: server.makeFetch(),
+    });
+    const engine = new SyncEngine({ repository: repo, getClient: () => client });
+
+    // Initial pull caches rev 1
+    await engine.syncAll();
+    const cached = await repo.getNoteById(42);
+    expect(cached?.revision).toBe(1);
+
+    // Laptop advances note to revision 2
+    server.notes.set(42, {
+      ...server.notes.get(42)!,
+      raw_content: "Updated on laptop",
+      revision: 2,
+    });
+
+    // Mobile edits stale revision 1 offline
+    await repo.updateNoteOffline(cached!.local_id, {
+      content: "Updated on Android",
+    });
+
+    const syncConflict = await engine.syncAll();
+    expect(syncConflict.conflicts).toBe(1);
+
+    const conflicts = await repo.listConflicts();
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].expected_revision).toBe(1);
+    expect(conflicts[0].current_revision).toBe(2);
+
+    // Resolve with Keep Mine -> re-queues at rev 2 and succeeds cleanly
+    await repo.resolveConflictKeepMine(conflicts[0].conflict_id);
+    const afterKeepMine = await engine.syncAll();
+    expect(afterKeepMine.pushed).toBe(1);
+    expect(server.notes.get(42)?.raw_content).toBe("Updated on Android");
+    expect(server.notes.get(42)?.revision).toBe(3);
+
+    // Trigger another conflict and resolve via Use Server
+    server.notes.set(42, {
+      ...server.notes.get(42)!,
+      raw_content: "Authoritative laptop win",
+      revision: 4,
+    });
+    await repo.updateNoteOffline(cached!.local_id, {
+      content: "Discardable mobile edit",
+    });
+    await engine.syncAll();
+
+    const conflicts2 = await repo.listConflicts();
+    expect(conflicts2).toHaveLength(1);
+    await repo.resolveConflictUseServer(conflicts2[0].conflict_id);
+
+    const finalLocal = await repo.getNoteById(42);
+    expect(finalLocal?.raw_content).toBe("Authoritative laptop win");
+    expect(finalLocal?.revision).toBe(4);
+    expect(finalLocal?.sync_status).toBe("synced");
+    expect(await repo.listConflicts()).toHaveLength(0);
+    db.close();
+  });
+
+  it("throws NetworkError when server URL is missing", async () => {
+    const client = new LarperApiClient({ baseUrl: "" });
+    await expect(client.health()).rejects.toBeInstanceOf(NetworkError);
+  });
+});

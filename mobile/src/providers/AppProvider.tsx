@@ -1,0 +1,535 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as Network from "expo-network";
+import { useColorScheme } from "nativewind";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { AppState, View } from "react-native";
+
+import { LarperApiClient } from "@/api/client";
+import {
+  type ConnectionSettings,
+  loadConnectionSettings,
+  loadThemePreference,
+  saveConnectionSettings,
+  saveThemePreference,
+} from "@/api/credentials";
+import { LarperRepository } from "@/db/repository";
+import { getMobileDatabase } from "@/db/storage";
+import { SyncEngine, type SyncRunSummary } from "@/sync/syncEngine";
+import { PALETTES, type ThemeMode, type ThemePalette } from "@/theme/tokens";
+import type {
+  NoteType,
+  OutboxOperation,
+  SyncConflict,
+  TaskPriority,
+} from "@/types/api";
+
+interface AppContextValue {
+  ready: boolean;
+  repository: LarperRepository | null;
+  client: LarperApiClient | null;
+  settings: ConnectionSettings;
+  isConfigured: boolean;
+  isNetworkConnected: boolean;
+  isServerReachable: boolean;
+  isSyncing: boolean;
+  lastSyncAt: string | null;
+  lastSyncError: string | null;
+  pendingCount: number;
+  outbox: OutboxOperation[];
+  conflicts: SyncConflict[];
+  themeMode: ThemeMode;
+  palette: ThemePalette;
+  dataVersion: number;
+  setThemeMode: (mode: ThemeMode) => Promise<void>;
+  updateConnectionSettings: (next: ConnectionSettings) => Promise<boolean>;
+  testServerConnection: (override?: ConnectionSettings) => Promise<{
+    ok: boolean;
+    message: string;
+  }>;
+  triggerSync: (options?: {
+    ignoreBackoff?: boolean;
+    pullRemote?: boolean;
+  }) => Promise<SyncRunSummary | null>;
+  refreshLocalState: () => Promise<void>;
+  createNote: (input: {
+    title: string;
+    content: string;
+    noteType?: NoteType;
+  }) => Promise<string>;
+  updateNote: (
+    idOrLocalId: string | number,
+    input: { title?: string; content?: string }
+  ) => Promise<void>;
+  deleteNote: (idOrLocalId: string | number) => Promise<void>;
+  markNoteOpened: (localId: string) => Promise<void>;
+  createTask: (input: {
+    title: string;
+    dueDate?: string | null;
+    priority?: TaskPriority | null;
+    tags?: string[];
+    recurrence?: string | null;
+    noteLocalId?: string | null;
+    noteId?: number | null;
+    filePath?: string | null;
+  }) => Promise<string>;
+  updateTask: (
+    idOrLocalId: string | number,
+    updates: {
+      title?: string;
+      is_done?: boolean;
+      due_date?: string | null;
+      priority?: TaskPriority | null;
+      tags?: string[];
+      recurrence?: string | null;
+    }
+  ) => Promise<void>;
+  toggleTaskComplete: (
+    idOrLocalId: string | number,
+    explicitDone?: boolean
+  ) => Promise<void>;
+  deleteTask: (idOrLocalId: string | number) => Promise<void>;
+  resolveConflictKeepMine: (conflictId: string) => Promise<void>;
+  resolveConflictUseServer: (conflictId: string) => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      staleTime: 15_000,
+    },
+  },
+});
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const { setColorScheme } = useColorScheme();
+  const [ready, setReady] = useState(false);
+  const [repository, setRepository] = useState<LarperRepository | null>(null);
+  const [settings, setSettings] = useState<ConnectionSettings>({
+    serverUrl: "",
+    apiToken: "",
+  });
+  const [themeMode, setThemeModeState] = useState<ThemeMode>("dark");
+  const [isNetworkConnected, setIsNetworkConnected] = useState(true);
+  const [isServerReachable, setIsServerReachable] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+  const [outbox, setOutbox] = useState<OutboxOperation[]>([]);
+  const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
+  const [dataVersion, setDataVersion] = useState(0);
+
+  const client = useMemo(() => {
+    if (!settings.serverUrl) return null;
+    return new LarperApiClient({
+      baseUrl: settings.serverUrl,
+      apiToken: settings.apiToken,
+    });
+  }, [settings]);
+
+  const clientRef = useRef<LarperApiClient | null>(client);
+  clientRef.current = client;
+
+  const repoRef = useRef<LarperRepository | null>(repository);
+  repoRef.current = repository;
+
+  const refreshLocalState = useCallback(async () => {
+    const repo = repoRef.current;
+    if (!repo) return;
+    const [ops, confs, meta] = await Promise.all([
+      repo.listOutboxOperations(),
+      repo.listConflicts(),
+      repo.getAllSyncMetadata(),
+    ]);
+    setOutbox(ops);
+    setConflicts(confs);
+    setLastSyncAt(meta.last_sync_at || null);
+    setLastSyncError(meta.last_sync_error || null);
+    setDataVersion((v) => v + 1);
+  }, []);
+
+  const syncEngine = useMemo(() => {
+    if (!repository) return null;
+    return new SyncEngine({
+      repository,
+      getClient: () => clientRef.current,
+      isNetworkAvailable: async () => {
+        try {
+          const st = await Network.getNetworkStateAsync();
+          const connected = st.isConnected !== false && st.isInternetReachable !== false;
+          setIsNetworkConnected(connected);
+          return connected;
+        } catch {
+          return true;
+        }
+      },
+    });
+  }, [repository]);
+
+  const syncEngineRef = useRef<SyncEngine | null>(syncEngine);
+  syncEngineRef.current = syncEngine;
+
+  const triggerSync = useCallback(
+    async (options?: { ignoreBackoff?: boolean; pullRemote?: boolean }) => {
+      const engine = syncEngineRef.current;
+      if (!engine) return null;
+
+      setIsSyncing(true);
+      try {
+        const res = await engine.syncAll(options);
+        if (res.skippedReason === "offline" || res.error) {
+          setIsServerReachable(false);
+        } else if (res.skippedReason !== "unconfigured") {
+          setIsServerReachable(true);
+        }
+        await refreshLocalState();
+        await queryClient.invalidateQueries();
+        return res;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [refreshLocalState]
+  );
+
+  // Initialize SQLite, SecureStore settings, and Theme
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const [db, loadedSettings, loadedTheme] = await Promise.all([
+          getMobileDatabase(),
+          loadConnectionSettings(),
+          loadThemePreference(),
+        ]);
+        if (!mounted) return;
+        const repo = new LarperRepository(db);
+        repoRef.current = repo;
+        setRepository(repo);
+        setSettings(loadedSettings);
+        setThemeModeState(loadedTheme);
+        setColorScheme(loadedTheme);
+
+        const [ops, confs, meta] = await Promise.all([
+          repo.listOutboxOperations(),
+          repo.listConflicts(),
+          repo.getAllSyncMetadata(),
+        ]);
+        if (!mounted) return;
+        setOutbox(ops);
+        setConflicts(confs);
+        setLastSyncAt(meta.last_sync_at || null);
+        setLastSyncError(meta.last_sync_error || null);
+      } finally {
+        if (mounted) setReady(true);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [setColorScheme]);
+
+  // Trigger initial sync once ready & configured
+  useEffect(() => {
+    if (ready && settings.serverUrl && syncEngine) {
+      void triggerSync({ ignoreBackoff: true, pullRemote: true });
+    }
+  }, [ready, settings.serverUrl, syncEngine, triggerSync]);
+
+  // Listen to AppState foregrounding
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && clientRef.current) {
+        void triggerSync({ ignoreBackoff: true, pullRemote: true });
+      }
+    });
+    return () => sub.remove();
+  }, [triggerSync]);
+
+  // Listen to Expo Network connectivity changes
+  useEffect(() => {
+    const sub = Network.addNetworkStateListener((state) => {
+      const online = state.isConnected !== false && state.isInternetReachable !== false;
+      setIsNetworkConnected(online);
+      if (online && clientRef.current) {
+        void triggerSync({ ignoreBackoff: true, pullRemote: true });
+      } else if (!online) {
+        setIsServerReachable(false);
+      }
+    });
+    return () => sub.remove();
+  }, [triggerSync]);
+
+  // Background retry timer for operations waiting on backoff
+  useEffect(() => {
+    if (!ready || !settings.serverUrl) return;
+    const hasRetryPending = outbox.some((op) => op.status === "retry_wait" || op.status === "pending");
+    if (!hasRetryPending) return;
+
+    const timer = setInterval(() => {
+      void triggerSync({ ignoreBackoff: false, pullRemote: false });
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [ready, settings.serverUrl, outbox, triggerSync]);
+
+  const setThemeMode = useCallback(
+    async (mode: ThemeMode) => {
+      setThemeModeState(mode);
+      setColorScheme(mode);
+      await saveThemePreference(mode);
+    },
+    [setColorScheme]
+  );
+
+  const testServerConnection = useCallback(
+    async (override?: ConnectionSettings) => {
+      const target = override ?? settings;
+      if (!target.serverUrl.trim()) {
+        return { ok: false, message: "Enter your laptop's Tailscale Serve HTTPS URL." };
+      }
+      const probeClient = new LarperApiClient({
+        baseUrl: target.serverUrl,
+        apiToken: target.apiToken,
+      });
+      try {
+        const health = await probeClient.health();
+        if (health.auth_required) {
+          // Verify token on authenticated endpoint
+          await probeClient.getSyncStatus();
+        }
+        setIsServerReachable(true);
+        return {
+          ok: true,
+          message: `Connected (${health.note_count} notes, ${health.active_task_count} active tasks)`,
+        };
+      } catch (err) {
+        setIsServerReachable(false);
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : "Could not reach server",
+        };
+      }
+    },
+    [settings]
+  );
+
+  const updateConnectionSettings = useCallback(
+    async (next: ConnectionSettings) => {
+      const saved = await saveConnectionSettings(next);
+      setSettings(saved);
+      if (saved.serverUrl) {
+        clientRef.current = new LarperApiClient({
+          baseUrl: saved.serverUrl,
+          apiToken: saved.apiToken,
+        });
+        const probe = await testServerConnection(saved);
+        if (probe.ok) {
+          await triggerSync({ ignoreBackoff: true, pullRemote: true });
+        }
+        return probe.ok;
+      }
+      setIsServerReachable(false);
+      return false;
+    },
+    [testServerConnection, triggerSync]
+  );
+
+  const createNote = useCallback(
+    async (input: { title: string; content: string; noteType?: NoteType }) => {
+      const repo = repoRef.current;
+      if (!repo) throw new Error("Database not initialized");
+      const { note } = await repo.createNoteOffline(input);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      return note.local_id;
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const updateNote = useCallback(
+    async (
+      idOrLocalId: string | number,
+      input: { title?: string; content?: string }
+    ) => {
+      const repo = repoRef.current;
+      if (!repo) throw new Error("Database not initialized");
+      await repo.updateNoteOffline(idOrLocalId, input);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const deleteNote = useCallback(
+    async (idOrLocalId: string | number) => {
+      const repo = repoRef.current;
+      if (!repo) throw new Error("Database not initialized");
+      await repo.deleteNoteOffline(idOrLocalId);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const markNoteOpened = useCallback(
+    async (localId: string) => {
+      const repo = repoRef.current;
+      if (!repo) return;
+      await repo.markNoteOpened(localId);
+      await refreshLocalState();
+    },
+    [refreshLocalState]
+  );
+
+  const createTask = useCallback(
+    async (input: {
+      title: string;
+      dueDate?: string | null;
+      priority?: TaskPriority | null;
+      tags?: string[];
+      recurrence?: string | null;
+      noteLocalId?: string | null;
+      noteId?: number | null;
+      filePath?: string | null;
+    }) => {
+      const repo = repoRef.current;
+      if (!repo) throw new Error("Database not initialized");
+      const { task } = await repo.createTaskOffline(input);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      return task.local_id;
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const updateTask = useCallback(
+    async (
+      idOrLocalId: string | number,
+      updates: {
+        title?: string;
+        is_done?: boolean;
+        due_date?: string | null;
+        priority?: TaskPriority | null;
+        tags?: string[];
+        recurrence?: string | null;
+      }
+    ) => {
+      const repo = repoRef.current;
+      if (!repo) throw new Error("Database not initialized");
+      await repo.updateTaskOffline(idOrLocalId, updates);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const toggleTaskComplete = useCallback(
+    async (idOrLocalId: string | number, explicitDone?: boolean) => {
+      const repo = repoRef.current;
+      if (!repo) throw new Error("Database not initialized");
+      await repo.toggleTaskCompleteOffline(idOrLocalId, explicitDone);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const deleteTask = useCallback(
+    async (idOrLocalId: string | number) => {
+      const repo = repoRef.current;
+      if (!repo) throw new Error("Database not initialized");
+      await repo.deleteTaskOffline(idOrLocalId);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const resolveConflictKeepMine = useCallback(
+    async (conflictId: string) => {
+      const repo = repoRef.current;
+      if (!repo) return;
+      await repo.resolveConflictKeepMine(conflictId);
+      await refreshLocalState();
+      void triggerSync({ ignoreBackoff: true, pullRemote: true });
+    },
+    [refreshLocalState, triggerSync]
+  );
+
+  const resolveConflictUseServer = useCallback(
+    async (conflictId: string) => {
+      const repo = repoRef.current;
+      if (!repo) return;
+      await repo.resolveConflictUseServer(conflictId);
+      await refreshLocalState();
+    },
+    [refreshLocalState]
+  );
+
+  const pendingCount = useMemo(
+    () => outbox.filter((o) => o.status !== "conflict").length,
+    [outbox]
+  );
+
+  const value: AppContextValue = {
+    ready,
+    repository,
+    client,
+    settings,
+    isConfigured: Boolean(settings.serverUrl),
+    isNetworkConnected,
+    isServerReachable,
+    isSyncing,
+    lastSyncAt,
+    lastSyncError,
+    pendingCount,
+    outbox,
+    conflicts,
+    themeMode,
+    palette: PALETTES[themeMode],
+    dataVersion,
+    setThemeMode,
+    updateConnectionSettings,
+    testServerConnection,
+    triggerSync,
+    refreshLocalState,
+    createNote,
+    updateNote,
+    deleteNote,
+    markNoteOpened,
+    createTask,
+    updateTask,
+    toggleTaskComplete,
+    deleteTask,
+    resolveConflictKeepMine,
+    resolveConflictUseServer,
+  };
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AppContext.Provider value={value}>
+        <View className={themeMode === "dark" ? "dark flex-1 bg-canvas" : "flex-1 bg-canvas"}>
+          {children}
+        </View>
+      </AppContext.Provider>
+    </QueryClientProvider>
+  );
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) {
+    throw new Error("useApp must be used inside AppProvider");
+  }
+  return ctx;
+}

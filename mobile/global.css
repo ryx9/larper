@@ -1,0 +1,37 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-canvas: 245 244 240;
+  --color-surface: 255 255 253;
+  --color-elevated: 236 234 228;
+  --color-border: 218 214 206;
+  --color-ink: 28 30 32;
+  --color-secondary: 82 85 88;
+  --color-muted: 132 134 136;
+  --color-sage: 61 124 114;
+  --color-sage-soft: 228 240 237;
+  --color-amber: 204 102 52;
+  --color-amber-soft: 249 235 227;
+  --color-danger: 192 78 78;
+  --color-danger-soft: 249 231 231;
+  --color-ok: 73 138 92;
+}
+
+.dark {
+  --color-canvas: 20 21 22;
+  --color-surface: 28 30 32;
+  --color-elevated: 37 40 43;
+  --color-border: 48 52 56;
+  --color-ink: 236 234 228;
+  --color-secondary: 162 160 154;
+  --color-muted: 111 109 104;
+  --color-sage: 94 163 152;
+  --color-sage-soft: 29 47 45;
+  --color-amber: 217 119 69;
+  --color-amber-soft: 52 34 25;
+  --color-danger: 212 106 106;
+  --color-danger-soft: 52 29 30;
+  --color-ok: 108 168 125;
+}
