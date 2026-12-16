@@ -1,4 +1,5 @@
 import "../global.css";
+import "@/sync/backgroundSync";
 
 import * as Linking from "expo-linking";
 import { Stack, useRouter } from "expo-router";

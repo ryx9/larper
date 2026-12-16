@@ -42,7 +42,7 @@ export default function NotesScreen() {
     let active = true;
     void (async () => {
       const [list, allTags] = await Promise.all([
-        repository.listNotes({ limit: 500 }),
+        repository.listNotes({ limit: 5000 }),
         repository.listAllTags(),
       ]);
       if (!active) return;

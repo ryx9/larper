@@ -192,6 +192,7 @@ export class LarperApiClient {
     overdue?: boolean;
     q?: string;
     limit?: number;
+    offset?: number;
   }): Promise<TaskItem[]> {
     const qs = new URLSearchParams();
     qs.set("status", params?.status ?? "all");
@@ -200,6 +201,7 @@ export class LarperApiClient {
     if (params?.overdue) qs.set("overdue", "true");
     if (params?.q) qs.set("q", params.q);
     qs.set("limit", String(params?.limit ?? 400));
+    if (params?.offset) qs.set("offset", String(params.offset));
     return this.request<TaskItem[]>(`/api/tasks?${qs.toString()}`);
   }
 

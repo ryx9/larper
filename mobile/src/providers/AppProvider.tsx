@@ -23,6 +23,7 @@ import {
 import { parsePairingPayload } from "@/api/pairing";
 import { LarperRepository } from "@/db/repository";
 import { getMobileDatabase } from "@/db/storage";
+import { registerBackgroundSyncAsync } from "@/sync/backgroundSync";
 import { SyncEngine, type SyncRunSummary } from "@/sync/syncEngine";
 import { PALETTES, type ThemeMode, type ThemePalette } from "@/theme/tokens";
 import type {
@@ -87,6 +88,8 @@ interface AppContextValue {
   triggerSync: (options?: {
     ignoreBackoff?: boolean;
     pullRemote?: boolean;
+    forcePull?: boolean;
+    silent?: boolean;
   }) => Promise<SyncRunSummary | null>;
   refreshLocalState: () => Promise<void>;
   createNote: (input: {
@@ -158,6 +161,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [outbox, setOutbox] = useState<OutboxOperation[]>([]);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [dataVersion, setDataVersion] = useState(0);
+  const [appStateStatus, setAppStateStatus] = useState(AppState.currentState);
   const [widgetConfigs, setWidgetConfigs] = useState<AllWidgetConfigs>(
     DEFAULT_WIDGET_CONFIGS
   );
@@ -196,6 +200,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDataVersion((v) => v + 1);
   }, []);
 
+  const refreshSyncStatusOnly = useCallback(async () => {
+    const repo = repoRef.current;
+    if (!repo) return;
+    const meta = await repo.getAllSyncMetadata();
+    setLastSyncAt(meta.last_sync_at || null);
+    setLastSyncError(meta.last_sync_error || null);
+  }, []);
+
   const syncEngine = useMemo(() => {
     if (!repository) return null;
     return new SyncEngine({
@@ -204,7 +216,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isNetworkAvailable: async () => {
         try {
           const st = await Network.getNetworkStateAsync();
-          const connected = st.isConnected !== false && st.isInternetReachable !== false;
+          // Over Tailscale VPN on Android, isInternetReachable can report false
+          // even while private ts.net hosts are directly reachable.
+          const connected = st.isConnected !== false;
           setIsNetworkConnected(connected);
           return connected;
         } catch {
@@ -218,26 +232,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   syncEngineRef.current = syncEngine;
 
   const triggerSync = useCallback(
-    async (options?: { ignoreBackoff?: boolean; pullRemote?: boolean }) => {
+    async (options?: {
+      ignoreBackoff?: boolean;
+      pullRemote?: boolean;
+      forcePull?: boolean;
+      silent?: boolean;
+    }) => {
       const engine = syncEngineRef.current;
       if (!engine) return null;
 
-      setIsSyncing(true);
+      const isSilent = Boolean(options?.silent);
+      if (!isSilent) {
+        setIsSyncing(true);
+      }
       try {
-        const res = await engine.syncAll(options);
+        const res = await engine.syncAll({
+          ignoreBackoff: options?.ignoreBackoff,
+          pullRemote: options?.pullRemote,
+          forcePull: options?.forcePull,
+        });
         if (res.skippedReason === "offline" || res.error) {
           setIsServerReachable(false);
         } else if (res.skippedReason !== "unconfigured") {
           setIsServerReachable(true);
         }
-        await refreshLocalState();
-        await queryClient.invalidateQueries();
+
+        const hasDataChanges =
+          res.pushed > 0 ||
+          res.conflicts > 0 ||
+          res.rejected > 0 ||
+          res.pulledNotes > 0 ||
+          res.pulledTasks > 0;
+
+        if (!isSilent || hasDataChanges) {
+          await refreshLocalState();
+          if (hasDataChanges) {
+            await queryClient.invalidateQueries();
+          }
+        } else {
+          await refreshSyncStatusOnly();
+        }
         return res;
       } finally {
-        setIsSyncing(false);
+        if (!isSilent) {
+          setIsSyncing(false);
+        }
       }
     },
-    [refreshLocalState]
+    [refreshLocalState, refreshSyncStatusOnly]
   );
 
   const processNativeWidgetToggles = useCallback(async () => {
@@ -255,7 +297,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     await refreshLocalState();
     if (clientRef.current) {
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
     }
     return true;
   }, [refreshLocalState, triggerSync]);
@@ -300,6 +342,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setWidgetConfigs(loadedWidgetConfigs);
 
         await processNativeWidgetToggles();
+        void registerBackgroundSyncAsync();
       } finally {
         if (mounted) setReady(true);
       }
@@ -327,18 +370,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Trigger initial sync once ready & configured
   useEffect(() => {
     if (ready && settings.serverUrl && syncEngine) {
-      void triggerSync({ ignoreBackoff: true, pullRemote: true });
+      void triggerSync({ ignoreBackoff: true, pullRemote: true, forcePull: true });
     }
   }, [ready, settings.serverUrl, syncEngine, triggerSync]);
 
   // Listen to AppState foregrounding
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
+      setAppStateStatus(nextState);
       if (nextState === "active") {
         void refreshSystemDynamicPalette();
         void processNativeWidgetToggles();
         if (clientRef.current) {
-          void triggerSync({ ignoreBackoff: true, pullRemote: true });
+          void triggerSync({
+            ignoreBackoff: true,
+            pullRemote: true,
+            forcePull: false,
+            silent: true,
+          });
         }
       }
     });
@@ -348,16 +397,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Listen to Expo Network connectivity changes
   useEffect(() => {
     const sub = Network.addNetworkStateListener((state) => {
-      const online = state.isConnected !== false && state.isInternetReachable !== false;
+      const online = state.isConnected !== false;
       setIsNetworkConnected(online);
       if (online && clientRef.current) {
-        void triggerSync({ ignoreBackoff: true, pullRemote: true });
+        void triggerSync({
+          ignoreBackoff: true,
+          pullRemote: true,
+          forcePull: false,
+          silent: true,
+        });
       } else if (!online) {
         setIsServerReachable(false);
       }
     });
     return () => sub.remove();
   }, [triggerSync]);
+
+  // Smooth foreground delta sync every 15s while app is active
+  useEffect(() => {
+    if (!ready || !settings.serverUrl || appStateStatus !== "active") return;
+
+    const timer = setInterval(() => {
+      void triggerSync({
+        ignoreBackoff: false,
+        pullRemote: true,
+        forcePull: false,
+        silent: true,
+      });
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [ready, settings.serverUrl, appStateStatus, triggerSync]);
 
   // Background retry timer for operations waiting on backoff
   useEffect(() => {
@@ -366,7 +435,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!hasRetryPending) return;
 
     const timer = setInterval(() => {
-      void triggerSync({ ignoreBackoff: false, pullRemote: false });
+      void triggerSync({
+        ignoreBackoff: false,
+        pullRemote: false,
+        silent: true,
+      });
     }, 5_000);
     return () => clearInterval(timer);
   }, [ready, settings.serverUrl, outbox, triggerSync]);
@@ -493,7 +566,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       const { note } = await repo.createNoteOffline(input);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
       return note.local_id;
     },
     [refreshLocalState, triggerSync]
@@ -508,7 +581,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.updateNoteOffline(idOrLocalId, input);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
     },
     [refreshLocalState, triggerSync]
   );
@@ -519,7 +592,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.deleteNoteOffline(idOrLocalId);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
     },
     [refreshLocalState, triggerSync]
   );
@@ -549,7 +622,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       const { task } = await repo.createTaskOffline(input);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
       return task.local_id;
     },
     [refreshLocalState, triggerSync]
@@ -571,7 +644,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.updateTaskOffline(idOrLocalId, updates);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
     },
     [refreshLocalState, triggerSync]
   );
@@ -582,7 +655,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.toggleTaskCompleteOffline(idOrLocalId, explicitDone);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
     },
     [refreshLocalState, triggerSync]
   );
@@ -593,7 +666,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.deleteTaskOffline(idOrLocalId);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
     },
     [refreshLocalState, triggerSync]
   );

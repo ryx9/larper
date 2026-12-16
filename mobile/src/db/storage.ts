@@ -13,10 +13,10 @@ export interface DatabaseAdapter {
   runAsync(sql: string, params?: SqlBindValue[]): Promise<RunResult>;
   getFirstAsync<T>(sql: string, params?: SqlBindValue[]): Promise<T | null>;
   getAllAsync<T>(sql: string, params?: SqlBindValue[]): Promise<T[]>;
-  withTransactionAsync<T>(fn: () => Promise<T>): Promise<T>;
+  withTransactionAsync<T>(fn: (tx: DatabaseAdapter) => Promise<T>): Promise<T>;
 }
 
-export class ExpoSqliteAdapter implements DatabaseAdapter {
+class UnqueuedExpoSqliteAdapter implements DatabaseAdapter {
   constructor(private readonly db: SQLiteDatabase) {}
 
   async execAsync(sql: string): Promise<void> {
@@ -35,25 +35,70 @@ export class ExpoSqliteAdapter implements DatabaseAdapter {
     return this.db.getAllAsync<T>(sql, params);
   }
 
-  async withTransactionAsync<T>(fn: () => Promise<T>): Promise<T> {
-    let result!: T;
-    await this.db.withTransactionAsync(async () => {
-      result = await fn();
-    });
-    return result;
+  async withTransactionAsync<T>(fn: (tx: DatabaseAdapter) => Promise<T>): Promise<T> {
+    return fn(this);
   }
 }
 
-let cachedAdapter: DatabaseAdapter | null = null;
+export class ExpoSqliteAdapter implements DatabaseAdapter {
+  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly inner: UnqueuedExpoSqliteAdapter;
+
+  constructor(private readonly db: SQLiteDatabase) {
+    this.inner = new UnqueuedExpoSqliteAdapter(db);
+  }
+
+  private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(task, task);
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  async execAsync(sql: string): Promise<void> {
+    await this.enqueueWrite(() => this.db.execAsync(sql));
+  }
+
+  async runAsync(sql: string, params: SqlBindValue[] = []): Promise<RunResult> {
+    return this.enqueueWrite(() => this.db.runAsync(sql, params));
+  }
+
+  async getFirstAsync<T>(sql: string, params: SqlBindValue[] = []): Promise<T | null> {
+    return this.db.getFirstAsync<T>(sql, params);
+  }
+
+  async getAllAsync<T>(sql: string, params: SqlBindValue[] = []): Promise<T[]> {
+    return this.db.getAllAsync<T>(sql, params);
+  }
+
+  async withTransactionAsync<T>(fn: (tx: DatabaseAdapter) => Promise<T>): Promise<T> {
+    return this.enqueueWrite(async () => {
+      let result!: T;
+      await this.db.withTransactionAsync(async () => {
+        result = await fn(this.inner);
+      });
+      return result;
+    });
+  }
+}
+
+let cachedAdapterPromise: Promise<DatabaseAdapter> | null = null;
 
 export async function getMobileDatabase(): Promise<DatabaseAdapter> {
-  if (cachedAdapter) {
-    return cachedAdapter;
+  if (cachedAdapterPromise) {
+    return cachedAdapterPromise;
   }
-  const SQLite = await import("expo-sqlite");
-  const rawDb = await SQLite.openDatabaseAsync("larper_mobile.db");
-  const adapter = new ExpoSqliteAdapter(rawDb);
-  await adapter.execAsync(MOBILE_SCHEMA_SQL);
-  cachedAdapter = adapter;
-  return adapter;
+  cachedAdapterPromise = (async () => {
+    const SQLite = await import("expo-sqlite");
+    const rawDb = await SQLite.openDatabaseAsync("larper_mobile.db");
+    const adapter = new ExpoSqliteAdapter(rawDb);
+    await adapter.execAsync(MOBILE_SCHEMA_SQL);
+    return adapter;
+  })().catch((err) => {
+    cachedAdapterPromise = null;
+    throw err;
+  });
+  return cachedAdapterPromise;
 }

@@ -214,14 +214,15 @@ export class LarperRepository {
     entityLocalId: string,
     title: string,
     action: RecentActivityItem["action"],
-    occurredAt: string
+    occurredAt: string,
+    db: DatabaseAdapter = this.db
   ): Promise<void> {
-    await this.db.runAsync(
+    await db.runAsync(
       `INSERT INTO recent_activity (activity_id, entity_type, entity_local_id, title, action, occurred_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
       [generateUuid(), entityType, entityLocalId, title, action, occurredAt]
     );
-    await this.db.runAsync(
+    await db.runAsync(
       `DELETE FROM recent_activity
        WHERE activity_id NOT IN (
          SELECT activity_id FROM recent_activity ORDER BY occurred_at DESC LIMIT 40
@@ -231,6 +232,21 @@ export class LarperRepository {
 
   // ── Notes ───────────────────────────────────────────────────────────────────
 
+  async countCachedEntities(): Promise<{ notes: number; tasks: number }> {
+    const [noteRow, taskRow] = await Promise.all([
+      this.db.getFirstAsync<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM notes_cache WHERE is_deleted = 0`
+      ),
+      this.db.getFirstAsync<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM tasks_cache WHERE is_deleted = 0`
+      ),
+    ]);
+    return {
+      notes: Number(noteRow?.cnt ?? 0),
+      tasks: Number(taskRow?.cnt ?? 0),
+    };
+  }
+
   async listNotes(filters?: {
     tag?: string | null;
     q?: string | null;
@@ -239,7 +255,7 @@ export class LarperRepository {
   }): Promise<LocalNote[]> {
     const rows = await this.db.getAllAsync<NoteRow>(
       `SELECT * FROM notes_cache WHERE is_deleted = 0 ORDER BY updated_at DESC LIMIT ?`,
-      [filters?.limit ?? 300]
+      [filters?.limit ?? 5000]
     );
     let notes = rows.map(mapNoteRow);
 
@@ -304,7 +320,7 @@ export class LarperRepository {
   }
 
   async listAllTags(): Promise<TagSummary[]> {
-    const notes = await this.listNotes({ limit: 500 });
+    const notes = await this.listNotes({ limit: 5000 });
     const counts = new Map<string, number>();
     for (const note of notes) {
       for (const tag of note.tags) {
@@ -340,8 +356,8 @@ export class LarperRepository {
       file_path: filePath,
     };
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
         `INSERT INTO notes_cache
          (local_id, server_id, file_path, title, note_type, tags_json, excerpt, raw_content, backlinks_json, created_at, updated_at, last_opened_at, revision, sync_status, is_deleted)
          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, 1, 'pending', 0)`,
@@ -359,14 +375,14 @@ export class LarperRepository {
         ]
       );
 
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO outbox_operations
          (operation_id, operation_type, entity_type, entity_local_id, payload_json, created_at, retry_count, status, base_revision, next_retry_at, last_error)
          VALUES (?, 'CREATE_NOTE', 'note', ?, ?, ?, 0, 'pending', NULL, NULL, NULL)`,
         [operationId, localId, JSON.stringify(payload), now]
       );
 
-      await this.logActivity("note", localId, cleanTitle, "created", now);
+      await this.logActivity("note", localId, cleanTitle, "created", now, tx);
     });
 
     const note = (await this.getNoteById(localId))!;
@@ -396,8 +412,8 @@ export class LarperRepository {
       content: nextContent,
     };
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
         `UPDATE notes_cache
          SET title = ?, raw_content = ?, excerpt = ?, tags_json = ?, updated_at = ?, last_opened_at = ?, sync_status = 'pending'
          WHERE local_id = ?`,
@@ -412,7 +428,7 @@ export class LarperRepository {
         ]
       );
 
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO outbox_operations
          (operation_id, operation_type, entity_type, entity_local_id, payload_json, created_at, retry_count, status, base_revision, next_retry_at, last_error)
          VALUES (?, 'UPDATE_NOTE', 'note', ?, ?, ?, 0, 'pending', ?, NULL, NULL)`,
@@ -425,7 +441,7 @@ export class LarperRepository {
         ]
       );
 
-      await this.logActivity("note", existing.local_id, nextTitle, "edited", now);
+      await this.logActivity("note", existing.local_id, nextTitle, "edited", now, tx);
     });
 
     const note = (await this.getNoteById(existing.local_id))!;
@@ -439,13 +455,13 @@ export class LarperRepository {
     const now = new Date().toISOString();
     const operationId = generateUuid();
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
         `UPDATE notes_cache SET is_deleted = 1, sync_status = 'pending', updated_at = ? WHERE local_id = ?`,
         [now, existing.local_id]
       );
 
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO outbox_operations
          (operation_id, operation_type, entity_type, entity_local_id, payload_json, created_at, retry_count, status, base_revision, next_retry_at, last_error)
          VALUES (?, 'DELETE_NOTE', 'note', ?, ?, ?, 0, 'pending', ?, NULL, NULL)`,
@@ -464,36 +480,63 @@ export class LarperRepository {
   }
 
   async upsertNotesFromServer(notes: Array<NoteSummary | NoteDetail>, pruneMissing = false): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.db.withTransactionAsync(async (tx) => {
+      const nowIso = new Date().toISOString();
       for (const note of notes) {
-        const existing = await this.db.getFirstAsync<NoteRow>(
-          `SELECT * FROM notes_cache WHERE server_id = ? OR (file_path = ? AND is_deleted = 0) LIMIT 1`,
-          [note.id, note.file_path]
+        let existing = await tx.getFirstAsync<NoteRow>(
+          `SELECT * FROM notes_cache WHERE server_id = ? LIMIT 1`,
+          [note.id]
         );
+        if (!existing && note.file_path) {
+          existing = await tx.getFirstAsync<NoteRow>(
+            `SELECT * FROM notes_cache WHERE file_path = ? AND is_deleted = 0 LIMIT 1`,
+            [note.file_path]
+          );
+        }
+
         const hasContent = typeof note.raw_content === "string";
         const hasBacklinks = "backlinks" in note && Array.isArray(note.backlinks);
         const rawContent = hasContent ? note.raw_content! : existing?.raw_content ?? "";
         const backlinksJson = hasBacklinks
           ? JSON.stringify((note as NoteDetail).backlinks ?? [])
           : existing?.backlinks_json ?? "[]";
+        const safeFilePath = note.file_path || existing?.file_path || `pages/note-${note.id}.md`;
+        const safeTitle = (note.title ?? "").trim() || safeFilePath || `Note ${note.id}`;
+        const safeNoteType = note.note_type === "journal" ? "journal" : "page";
+        const safeCreatedAt = note.created_at || existing?.created_at || note.updated_at || nowIso;
+        const safeUpdatedAt = note.updated_at || existing?.updated_at || safeCreatedAt;
 
         if (!existing) {
-          await this.db.runAsync(
+          await tx.runAsync(
             `INSERT INTO notes_cache
              (local_id, server_id, file_path, title, note_type, tags_json, excerpt, raw_content, backlinks_json, created_at, updated_at, last_opened_at, revision, sync_status, is_deleted)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'synced', 0)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'synced', 0)
+             ON CONFLICT(local_id) DO UPDATE SET
+               server_id = excluded.server_id,
+               file_path = excluded.file_path,
+               title = excluded.title,
+               note_type = excluded.note_type,
+               tags_json = excluded.tags_json,
+               excerpt = excluded.excerpt,
+               raw_content = excluded.raw_content,
+               backlinks_json = excluded.backlinks_json,
+               created_at = excluded.created_at,
+               updated_at = excluded.updated_at,
+               revision = excluded.revision,
+               sync_status = 'synced',
+               is_deleted = 0`,
             [
               `srv-note-${note.id}`,
               note.id,
-              note.file_path,
-              note.title,
-              note.note_type || "page",
+              safeFilePath,
+              safeTitle,
+              safeNoteType,
               JSON.stringify(note.tags ?? []),
               note.excerpt ?? "",
               rawContent,
               backlinksJson,
-              note.created_at,
-              note.updated_at,
+              safeCreatedAt,
+              safeUpdatedAt,
               note.revision ?? 1,
             ]
           );
@@ -502,7 +545,7 @@ export class LarperRepository {
 
         if (existing.sync_status === "pending" || existing.sync_status === "conflict") {
           if (existing.server_id === null) {
-            await this.db.runAsync(
+            await tx.runAsync(
               `UPDATE notes_cache SET server_id = ? WHERE local_id = ?`,
               [note.id, existing.local_id]
             );
@@ -510,21 +553,21 @@ export class LarperRepository {
           continue;
         }
 
-        await this.db.runAsync(
+        await tx.runAsync(
           `UPDATE notes_cache
            SET server_id = ?, file_path = ?, title = ?, note_type = ?, tags_json = ?, excerpt = ?, raw_content = ?, backlinks_json = ?, created_at = ?, updated_at = ?, revision = ?, sync_status = 'synced', is_deleted = 0
            WHERE local_id = ?`,
           [
             note.id,
-            note.file_path,
-            note.title,
-            note.note_type || "page",
+            safeFilePath,
+            safeTitle,
+            safeNoteType,
             JSON.stringify(note.tags ?? []),
             note.excerpt ?? "",
             rawContent,
             backlinksJson,
-            note.created_at,
-            note.updated_at,
+            safeCreatedAt,
+            safeUpdatedAt,
             note.revision ?? 1,
             existing.local_id,
           ]
@@ -532,19 +575,17 @@ export class LarperRepository {
       }
 
       if (pruneMissing) {
-        const ids = notes.map((n) => n.id);
-        if (ids.length === 0) {
-          await this.db.runAsync(
-            `UPDATE notes_cache SET is_deleted = 1 WHERE sync_status = 'synced' AND server_id IS NOT NULL`
-          );
-        } else {
-          const placeholders = ids.map(() => "?").join(",");
-          await this.db.runAsync(
-            `UPDATE notes_cache
-             SET is_deleted = 1
-             WHERE sync_status = 'synced' AND server_id IS NOT NULL AND server_id NOT IN (${placeholders})`,
-            ids
-          );
+        const keepIds = new Set(notes.map((n) => n.id));
+        const cachedRows = await tx.getAllAsync<{ local_id: string; server_id: number }>(
+          `SELECT local_id, server_id FROM notes_cache
+           WHERE sync_status = 'synced' AND server_id IS NOT NULL AND is_deleted = 0`
+        );
+        for (const row of cachedRows) {
+          if (!keepIds.has(row.server_id)) {
+            await tx.runAsync(`UPDATE notes_cache SET is_deleted = 1 WHERE local_id = ?`, [
+              row.local_id,
+            ]);
+          }
         }
       }
     });
@@ -644,8 +685,8 @@ export class LarperRepository {
       ...(input.filePath ? { file_path: input.filePath } : {}),
     };
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
         `INSERT INTO tasks_cache
          (local_id, server_id, note_local_id, note_id, file_path, note_title, title, raw_text, is_done, is_overdue, due_date, due_label, priority, tags_json, recurrence, start_date, revision, updated_at, sync_status, is_deleted)
          VALUES (?, NULL, ?, ?, ?, NULL, ?, ?, 0, ?, ?, ?, ?, ?, ?, NULL, 1, ?, 'pending', 0)`,
@@ -666,14 +707,14 @@ export class LarperRepository {
         ]
       );
 
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO outbox_operations
          (operation_id, operation_type, entity_type, entity_local_id, payload_json, created_at, retry_count, status, base_revision, next_retry_at, last_error)
          VALUES (?, 'CREATE_TASK', 'task', ?, ?, ?, 0, 'pending', NULL, NULL, NULL)`,
         [operationId, localId, JSON.stringify(payload), now]
       );
 
-      await this.logActivity("task", localId, cleanTitle, "created", now);
+      await this.logActivity("task", localId, cleanTitle, "created", now, tx);
     });
 
     const task = (await this.getTaskById(localId))!;
@@ -726,8 +767,8 @@ export class LarperRepository {
       ...updates,
     };
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
         `UPDATE tasks_cache
          SET title = ?, raw_text = ?, is_done = ?, is_overdue = ?, due_date = ?, due_label = ?, priority = ?, tags_json = ?, recurrence = ?, updated_at = ?, sync_status = 'pending'
          WHERE local_id = ?`,
@@ -746,7 +787,7 @@ export class LarperRepository {
         ]
       );
 
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO outbox_operations
          (operation_id, operation_type, entity_type, entity_local_id, payload_json, created_at, retry_count, status, base_revision, next_retry_at, last_error)
          VALUES (?, ?, 'task', ?, ?, ?, 0, 'pending', ?, NULL, NULL)`,
@@ -765,7 +806,8 @@ export class LarperRepository {
         existing.local_id,
         nextTitle,
         opType === "COMPLETE_TASK" && nextDone ? "completed" : "edited",
-        now
+        now,
+        tx
       );
     });
 
@@ -792,13 +834,13 @@ export class LarperRepository {
     const now = new Date().toISOString();
     const operationId = generateUuid();
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
         `UPDATE tasks_cache SET is_deleted = 1, sync_status = 'pending', updated_at = ? WHERE local_id = ?`,
         [now, existing.local_id]
       );
 
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO outbox_operations
          (operation_id, operation_type, entity_type, entity_local_id, payload_json, created_at, retry_count, status, base_revision, next_retry_at, last_error)
          VALUES (?, 'DELETE_TASK', 'task', ?, ?, ?, 0, 'pending', ?, NULL, NULL)`,
@@ -817,35 +859,57 @@ export class LarperRepository {
   }
 
   async upsertTasksFromServer(tasks: TaskItem[], pruneMissing = false): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.db.withTransactionAsync(async (tx) => {
+      const nowIso = new Date().toISOString();
       for (const task of tasks) {
-        const existing = await this.db.getFirstAsync<TaskRow>(
+        const existing = await tx.getFirstAsync<TaskRow>(
           `SELECT * FROM tasks_cache WHERE server_id = ? LIMIT 1`,
           [task.id]
         );
-        const updatedAt = task.updated_at || new Date().toISOString();
+        const safeTitle = (task.title ?? "").trim() || task.raw_text || `Task ${task.id}`;
+        const safeRawText = task.raw_text || safeTitle;
+        const updatedAt = task.updated_at || existing?.updated_at || nowIso;
 
         if (!existing) {
-          await this.db.runAsync(
+          await tx.runAsync(
             `INSERT INTO tasks_cache
              (local_id, server_id, note_local_id, note_id, file_path, note_title, title, raw_text, is_done, is_overdue, due_date, due_label, priority, tags_json, recurrence, start_date, revision, updated_at, sync_status, is_deleted)
-             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', 0)`,
+             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', 0)
+             ON CONFLICT(local_id) DO UPDATE SET
+               server_id = excluded.server_id,
+               note_id = excluded.note_id,
+               file_path = excluded.file_path,
+               note_title = excluded.note_title,
+               title = excluded.title,
+               raw_text = excluded.raw_text,
+               is_done = excluded.is_done,
+               is_overdue = excluded.is_overdue,
+               due_date = excluded.due_date,
+               due_label = excluded.due_label,
+               priority = excluded.priority,
+               tags_json = excluded.tags_json,
+               recurrence = excluded.recurrence,
+               start_date = excluded.start_date,
+               revision = excluded.revision,
+               updated_at = excluded.updated_at,
+               sync_status = 'synced',
+               is_deleted = 0`,
             [
               `srv-task-${task.id}`,
               task.id,
-              task.note_id,
-              task.file_path,
-              task.note_title,
-              task.title,
-              task.raw_text,
+              task.note_id ?? null,
+              task.file_path ?? null,
+              task.note_title ?? null,
+              safeTitle,
+              safeRawText,
               task.is_done ? 1 : 0,
               task.is_overdue ? 1 : 0,
-              task.due_date,
-              task.due_label,
-              task.priority,
+              task.due_date ?? null,
+              task.due_label ?? null,
+              task.priority ?? null,
               JSON.stringify(task.tags ?? []),
-              task.recurrence,
-              task.start_date,
+              task.recurrence ?? null,
+              task.start_date ?? null,
               task.revision ?? 1,
               updatedAt,
             ]
@@ -857,24 +921,24 @@ export class LarperRepository {
           continue;
         }
 
-        await this.db.runAsync(
+        await tx.runAsync(
           `UPDATE tasks_cache
            SET note_id = ?, file_path = ?, note_title = ?, title = ?, raw_text = ?, is_done = ?, is_overdue = ?, due_date = ?, due_label = ?, priority = ?, tags_json = ?, recurrence = ?, start_date = ?, revision = ?, updated_at = ?, sync_status = 'synced', is_deleted = 0
            WHERE local_id = ?`,
           [
-            task.note_id,
-            task.file_path,
-            task.note_title,
-            task.title,
-            task.raw_text,
+            task.note_id ?? null,
+            task.file_path ?? null,
+            task.note_title ?? null,
+            safeTitle,
+            safeRawText,
             task.is_done ? 1 : 0,
             task.is_overdue ? 1 : 0,
-            task.due_date,
-            task.due_label,
-            task.priority,
+            task.due_date ?? null,
+            task.due_label ?? null,
+            task.priority ?? null,
             JSON.stringify(task.tags ?? []),
-            task.recurrence,
-            task.start_date,
+            task.recurrence ?? null,
+            task.start_date ?? null,
             task.revision ?? 1,
             updatedAt,
             existing.local_id,
@@ -883,19 +947,17 @@ export class LarperRepository {
       }
 
       if (pruneMissing) {
-        const ids = tasks.map((t) => t.id);
-        if (ids.length === 0) {
-          await this.db.runAsync(
-            `UPDATE tasks_cache SET is_deleted = 1 WHERE sync_status = 'synced' AND server_id IS NOT NULL`
-          );
-        } else {
-          const placeholders = ids.map(() => "?").join(",");
-          await this.db.runAsync(
-            `UPDATE tasks_cache
-             SET is_deleted = 1
-             WHERE sync_status = 'synced' AND server_id IS NOT NULL AND server_id NOT IN (${placeholders})`,
-            ids
-          );
+        const keepIds = new Set(tasks.map((t) => t.id));
+        const cachedRows = await tx.getAllAsync<{ local_id: string; server_id: number }>(
+          `SELECT local_id, server_id FROM tasks_cache
+           WHERE sync_status = 'synced' AND server_id IS NOT NULL AND is_deleted = 0`
+        );
+        for (const row of cachedRows) {
+          if (!keepIds.has(row.server_id)) {
+            await tx.runAsync(`UPDATE tasks_cache SET is_deleted = 1 WHERE local_id = ?`, [
+              row.local_id,
+            ]);
+          }
         }
       }
     });
@@ -966,12 +1028,12 @@ export class LarperRepository {
   }
 
   async markOperationApplied(op: OutboxOperation, outcome: SyncOperationOutcome): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
         op.operation_id,
       ]);
 
-      const remaining = await this.db.getFirstAsync<{ cnt: number }>(
+      const remaining = await tx.getFirstAsync<{ cnt: number }>(
         `SELECT COUNT(*) AS cnt FROM outbox_operations WHERE entity_local_id = ? AND status != 'conflict'`,
         [op.entity_local_id]
       );
@@ -980,7 +1042,7 @@ export class LarperRepository {
 
       if (op.entity_type === "note") {
         if (op.operation_type === "DELETE_NOTE") {
-          await this.db.runAsync(
+          await tx.runAsync(
             `UPDATE notes_cache SET is_deleted = 1, sync_status = ? WHERE local_id = ?`,
             [nextSyncStatus, op.entity_local_id]
           );
@@ -988,7 +1050,7 @@ export class LarperRepository {
           const ent = outcome.entity as unknown as NoteDetail;
           const serverId = outcome.entity_id ?? ent.id;
           if (!hasMorePending) {
-            await this.db.runAsync(
+            await tx.runAsync(
               `UPDATE notes_cache
                SET server_id = ?, file_path = ?, title = ?, note_type = ?, tags_json = ?, excerpt = ?, raw_content = ?, backlinks_json = ?, created_at = ?, updated_at = ?, revision = ?, sync_status = 'synced', is_deleted = 0
                WHERE local_id = ?`,
@@ -1008,7 +1070,7 @@ export class LarperRepository {
               ]
             );
           } else if (serverId != null) {
-            await this.db.runAsync(
+            await tx.runAsync(
               `UPDATE notes_cache SET server_id = ?, revision = ?, sync_status = 'pending' WHERE local_id = ?`,
               [serverId, outcome.revision ?? ent.revision ?? 1, op.entity_local_id]
             );
@@ -1016,7 +1078,7 @@ export class LarperRepository {
         }
       } else if (op.entity_type === "task") {
         if (op.operation_type === "DELETE_TASK") {
-          await this.db.runAsync(
+          await tx.runAsync(
             `UPDATE tasks_cache SET is_deleted = 1, sync_status = ? WHERE local_id = ?`,
             [nextSyncStatus, op.entity_local_id]
           );
@@ -1024,7 +1086,7 @@ export class LarperRepository {
           const ent = outcome.entity as unknown as TaskItem;
           const serverId = outcome.entity_id ?? ent.id;
           if (!hasMorePending) {
-            await this.db.runAsync(
+            await tx.runAsync(
               `UPDATE tasks_cache
                SET server_id = ?, note_id = ?, file_path = ?, note_title = ?, title = ?, raw_text = ?, is_done = ?, is_overdue = ?, due_date = ?, due_label = ?, priority = ?, tags_json = ?, recurrence = ?, start_date = ?, revision = ?, updated_at = ?, sync_status = 'synced', is_deleted = 0
                WHERE local_id = ?`,
@@ -1049,7 +1111,7 @@ export class LarperRepository {
               ]
             );
           } else if (serverId != null) {
-            await this.db.runAsync(
+            await tx.runAsync(
               `UPDATE tasks_cache SET server_id = ?, revision = ?, sync_status = 'pending' WHERE local_id = ?`,
               [serverId, outcome.revision ?? ent.revision ?? 1, op.entity_local_id]
             );
@@ -1060,16 +1122,16 @@ export class LarperRepository {
   }
 
   async markOperationRejected(op: OutboxOperation, error: string): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
         op.operation_id,
       ]);
       const table = op.entity_type === "note" ? "notes_cache" : "tasks_cache";
-      await this.db.runAsync(
+      await tx.runAsync(
         `UPDATE ${table} SET sync_status = 'synced' WHERE local_id = ?`,
         [op.entity_local_id]
       );
-      await this.setSyncMetadata("last_sync_error", error);
+      await this.setSyncMetadata("last_sync_error", error, tx);
     });
   }
 
@@ -1100,19 +1162,19 @@ export class LarperRepository {
       if (t) localSnapshot = t as unknown as Record<string, unknown>;
     }
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
         `UPDATE outbox_operations SET status = 'conflict', last_error = ? WHERE operation_id = ?`,
         [outcome.error || "Revision conflict", op.operation_id]
       );
 
       const table = op.entity_type === "note" ? "notes_cache" : "tasks_cache";
-      await this.db.runAsync(
+      await tx.runAsync(
         `UPDATE ${table} SET sync_status = 'conflict' WHERE local_id = ?`,
         [op.entity_local_id]
       );
 
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO sync_conflicts
          (conflict_id, operation_id, operation_type, entity_type, entity_local_id, entity_server_id, expected_revision, current_revision, local_snapshot_json, server_state_json, error, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1182,12 +1244,12 @@ export class LarperRepository {
       }
     }
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(`DELETE FROM sync_conflicts WHERE conflict_id = ?`, [conflictId]);
-      await this.db.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(`DELETE FROM sync_conflicts WHERE conflict_id = ?`, [conflictId]);
+      await tx.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
         conflict.operation_id,
       ]);
-      await this.db.runAsync(
+      await tx.runAsync(
         `INSERT INTO outbox_operations
          (operation_id, operation_type, entity_type, entity_local_id, payload_json, created_at, retry_count, status, base_revision, next_retry_at, last_error)
          VALUES (?, ?, ?, ?, ?, ?, 0, 'pending', ?, NULL, NULL)`,
@@ -1202,7 +1264,7 @@ export class LarperRepository {
         ]
       );
       const table = conflict.entity_type === "note" ? "notes_cache" : "tasks_cache";
-      await this.db.runAsync(
+      await tx.runAsync(
         `UPDATE ${table} SET sync_status = 'pending', revision = COALESCE(?, revision) WHERE local_id = ?`,
         [baseRevision, conflict.entity_local_id]
       );
@@ -1220,16 +1282,16 @@ export class LarperRepository {
     const conflict = mapConflictRow(row);
     const srv = conflict.server_state;
 
-    await this.db.withTransactionAsync(async () => {
-      await this.db.runAsync(`DELETE FROM sync_conflicts WHERE conflict_id = ?`, [conflictId]);
-      await this.db.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(`DELETE FROM sync_conflicts WHERE conflict_id = ?`, [conflictId]);
+      await tx.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
         conflict.operation_id,
       ]);
 
       if (conflict.entity_type === "note") {
         const note = srv as unknown as NoteDetail;
         if (note && note.id) {
-          await this.db.runAsync(
+          await tx.runAsync(
             `UPDATE notes_cache
              SET server_id = ?, file_path = ?, title = ?, note_type = ?, tags_json = ?, excerpt = ?, raw_content = ?, backlinks_json = ?, created_at = ?, updated_at = ?, revision = ?, sync_status = 'synced', is_deleted = 0
              WHERE local_id = ?`,
@@ -1249,7 +1311,7 @@ export class LarperRepository {
             ]
           );
         } else {
-          await this.db.runAsync(
+          await tx.runAsync(
             `UPDATE notes_cache SET is_deleted = 1, sync_status = 'synced' WHERE local_id = ?`,
             [conflict.entity_local_id]
           );
@@ -1257,7 +1319,7 @@ export class LarperRepository {
       } else {
         const task = srv as unknown as TaskItem;
         if (task && task.id) {
-          await this.db.runAsync(
+          await tx.runAsync(
             `UPDATE tasks_cache
              SET server_id = ?, note_id = ?, file_path = ?, note_title = ?, title = ?, raw_text = ?, is_done = ?, is_overdue = ?, due_date = ?, due_label = ?, priority = ?, tags_json = ?, recurrence = ?, start_date = ?, revision = ?, updated_at = ?, sync_status = 'synced', is_deleted = 0
              WHERE local_id = ?`,
@@ -1282,7 +1344,7 @@ export class LarperRepository {
             ]
           );
         } else {
-          await this.db.runAsync(
+          await tx.runAsync(
             `UPDATE tasks_cache SET is_deleted = 1, sync_status = 'synced' WHERE local_id = ?`,
             [conflict.entity_local_id]
           );
@@ -1299,8 +1361,12 @@ export class LarperRepository {
     return row ? row.value : null;
   }
 
-  async setSyncMetadata(key: string, value: string): Promise<void> {
-    await this.db.runAsync(
+  async setSyncMetadata(
+    key: string,
+    value: string,
+    db: DatabaseAdapter = this.db
+  ): Promise<void> {
+    await db.runAsync(
       `INSERT INTO sync_metadata (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       [key, value]
@@ -1364,7 +1430,7 @@ export class LarperRepository {
 
     const noteResults: Array<{ note: LocalNote; score: number; snippet: string }> = [];
     if (scope === "all" || scope === "notes") {
-      const allNotes = await this.listNotes({ limit: 500 });
+      const allNotes = await this.listNotes({ limit: 5000 });
       for (const n of allNotes) {
         if (cleanTag && !n.tags.some((t) => t.toLowerCase() === cleanTag)) {
           continue;

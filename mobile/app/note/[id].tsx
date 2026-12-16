@@ -133,7 +133,7 @@ export default function NoteDetailScreen() {
 
   const handleOpenWikiLink = async (target: string) => {
     if (!repository) return;
-    const allNotes = await repository.listNotes({ limit: 500 });
+    const allNotes = await repository.listNotes({ limit: 5000 });
     const needle = target.trim().toLowerCase();
     const match = allNotes.find(
       (n) =>

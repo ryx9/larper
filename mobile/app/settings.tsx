@@ -544,6 +544,10 @@ export default function SettingsScreen() {
           <Text variant="secondary">
             Last successful sync: {formatRelativeTime(lastSyncAt)}
           </Text>
+          <Text variant="caption">
+            Auto-sync checks laptop changes every 15s while open and runs in Android
+            background (~15m) over Tailscale.
+          </Text>
           {lastSyncError ? (
             <Text variant="caption" className="text-danger">
               Last error: {lastSyncError}
@@ -556,7 +560,7 @@ export default function SettingsScreen() {
           variant="sage"
           size="md"
           loading={isSyncing}
-          onPress={() => void triggerSync({ ignoreBackoff: true, pullRemote: true })}
+          onPress={() => void triggerSync({ ignoreBackoff: true, pullRemote: true, forcePull: true })}
         />
 
         {outbox.length > 0 ? (

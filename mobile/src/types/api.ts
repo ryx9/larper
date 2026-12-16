@@ -228,9 +228,12 @@ export interface SyncStatusResponse {
   note_count: number;
   active_task_count: number;
   completed_task_count: number;
+  deleted_note_count?: number;
+  deleted_task_count?: number;
   max_note_revision: number;
   max_task_revision: number;
   last_note_updated_at: string | null;
+  last_task_updated_at?: string | null;
   recent_operations: Record<string, unknown>[];
 }
 

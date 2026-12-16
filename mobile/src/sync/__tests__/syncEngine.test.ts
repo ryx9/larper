@@ -30,19 +30,41 @@ class MockLarperServer {
   processedOps = new Map<string, SyncOperationOutcome>();
   nextNoteId = 100;
   nextTaskId = 500;
+  deletedNotes = 0;
+  deletedTasks = 0;
   failSyncWithNetwork = false;
   syncCallCount = 0;
+  notesFetchCount = 0;
+  tasksFetchCount = 0;
+  statusFetchCount = 0;
+  onSyncOperationsStart?: () => Promise<void>;
 
   syncStatus(): SyncStatusResponse {
+    const allNotes = Array.from(this.notes.values());
     const allTasks = Array.from(this.tasks.values());
+    const maxNoteRev = allNotes.reduce((m, n) => Math.max(m, n.revision ?? 1), 0);
+    const maxTaskRev = allTasks.reduce((m, t) => Math.max(m, t.revision ?? 1), 0);
+    const lastNoteAt =
+      allNotes.reduce<string | null>(
+        (best, n) => (!best || n.updated_at > best ? n.updated_at : best),
+        null
+      ) ?? null;
+    const lastTaskAt =
+      allTasks.reduce<string | null>(
+        (best, t) => (t.updated_at && (!best || t.updated_at > best) ? t.updated_at : best),
+        null
+      ) ?? null;
     return {
       server_time: new Date().toISOString(),
       note_count: this.notes.size,
       active_task_count: allTasks.filter((t) => !t.is_done).length,
       completed_task_count: allTasks.filter((t) => t.is_done).length,
-      max_note_revision: 1,
-      max_task_revision: 1,
-      last_note_updated_at: null,
+      deleted_note_count: this.deletedNotes,
+      deleted_task_count: this.deletedTasks,
+      max_note_revision: maxNoteRev,
+      max_task_revision: maxTaskRev,
+      last_note_updated_at: lastNoteAt,
+      last_task_updated_at: lastTaskAt,
       recent_operations: [],
     };
   }
@@ -54,6 +76,9 @@ class MockLarperServer {
 
       if (url.pathname === "/api/sync/operations" && method === "POST") {
         this.syncCallCount += 1;
+        if (this.onSyncOperationsStart) {
+          await this.onSyncOperationsStart();
+        }
         if (this.failSyncWithNetwork) {
           throw new TypeError("Failed to fetch");
         }
@@ -246,15 +271,31 @@ class MockLarperServer {
         );
       }
 
+      if (url.pathname === "/api/sync/status" && method === "GET") {
+        this.statusFetchCount += 1;
+        return new Response(JSON.stringify(this.syncStatus()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
       if (url.pathname === "/api/notes" && method === "GET") {
-        return new Response(JSON.stringify(Array.from(this.notes.values())), {
+        this.notesFetchCount += 1;
+        const limit = Number(url.searchParams.get("limit") ?? "300");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const slice = Array.from(this.notes.values()).slice(offset, offset + limit);
+        return new Response(JSON.stringify(slice), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
       }
 
       if (url.pathname === "/api/tasks" && method === "GET") {
-        return new Response(JSON.stringify(Array.from(this.tasks.values())), {
+        this.tasksFetchCount += 1;
+        const limit = Number(url.searchParams.get("limit") ?? "400");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const slice = Array.from(this.tasks.values()).slice(offset, offset + limit);
+        return new Response(JSON.stringify(slice), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -486,5 +527,213 @@ describe("LarperRepository + SyncEngine", () => {
   it("throws NetworkError when server URL is missing", async () => {
     const client = new LarperApiClient({ baseUrl: "" });
     await expect(client.health()).rejects.toBeInstanceOf(NetworkError);
+  });
+
+  it("coalesces concurrent pullRemote:true request behind an in-flight pullRemote:false push", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    const now = new Date().toISOString();
+
+    server.notes.set(77, {
+      id: 77,
+      file_path: "pages/from-laptop.md",
+      title: "Created On Laptop",
+      note_type: "page",
+      tags: ["sync"],
+      excerpt: "Exists on laptop",
+      raw_content: "Exists on laptop",
+      backlinks: [],
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+
+    await repo.createTaskOffline({ title: "Quick mobile task" });
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: server.makeFetch(),
+    });
+    const engine = new SyncEngine({ repository: repo, getClient: () => client });
+
+    let releasePush!: () => void;
+    const pushGate = new Promise<void>((resolve) => {
+      releasePush = resolve;
+    });
+    server.onSyncOperationsStart = async () => {
+      await pushGate;
+    };
+
+    const pPushOnly = engine.syncAll({ ignoreBackoff: true, pullRemote: false });
+    // Wait a tick so pushOnly is suspended inside /api/sync/operations
+    await new Promise((r) => setTimeout(r, 10));
+    const pPull = engine.syncAll({ ignoreBackoff: true, pullRemote: true, forcePull: true });
+
+    releasePush();
+    const [pushRes, pullRes] = await Promise.all([pPushOnly, pPull]);
+
+    expect(pushRes.pushed).toBe(1);
+    expect(pullRes.pulledNotes).toBe(1);
+    const cachedLaptopNote = await repo.getNoteById(77);
+    expect(cachedLaptopNote?.title).toBe("Created On Laptop");
+    db.close();
+  });
+
+  it("paginates full note and task pulls across multiple pages without pruning valid items", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    const now = new Date().toISOString();
+
+    for (let i = 1; i <= 5; i += 1) {
+      server.notes.set(i, {
+        id: i,
+        file_path: `pages/note-${i}.md`,
+        title: `Note ${i}`,
+        note_type: "page",
+        tags: [],
+        excerpt: `Body ${i}`,
+        raw_content: `Body ${i}`,
+        backlinks: [],
+        created_at: now,
+        updated_at: now,
+        revision: 1,
+      });
+      server.tasks.set(i, {
+        id: i,
+        note_id: i,
+        file_path: `pages/note-${i}.md`,
+        note_title: `Note ${i}`,
+        title: `Task ${i}`,
+        raw_text: `- [ ] Task ${i}`,
+        is_done: false,
+        is_overdue: false,
+        due_date: null,
+        due_label: null,
+        priority: null,
+        tags: [],
+        recurrence: null,
+        start_date: null,
+        sync_status: "synced",
+        revision: 1,
+        updated_at: now,
+      });
+    }
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: server.makeFetch(),
+    });
+    const engine = new SyncEngine({
+      repository: repo,
+      getClient: () => client,
+      pageSize: 2,
+    });
+
+    const res = await engine.syncAll({ forcePull: true });
+    expect(res.pulledNotes).toBe(5);
+    expect(res.pulledTasks).toBe(5);
+    // 5 items with pageSize=2 => offsets 0, 2, 4 (3 fetches)
+    expect(server.notesFetchCount).toBe(3);
+    expect(server.tasksFetchCount).toBe(3);
+    expect((await repo.listNotes())).toHaveLength(5);
+    expect((await repo.listTasks({ status: "all" }))).toHaveLength(5);
+    db.close();
+  });
+
+  it("skips redundant downloads when /api/sync/status signature matches and pulls when laptop changes", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    const now = new Date().toISOString();
+
+    server.notes.set(1, {
+      id: 1,
+      file_path: "pages/alpha.md",
+      title: "Alpha",
+      note_type: "page",
+      tags: [],
+      excerpt: "v1",
+      raw_content: "v1",
+      backlinks: [],
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: server.makeFetch(),
+    });
+    const engine = new SyncEngine({ repository: repo, getClient: () => client });
+
+    // 1. First delta check pulls because cache has no signature yet
+    const first = await engine.syncAll({ ignoreBackoff: false, pullRemote: true, forcePull: false });
+    expect(first.pulledNotes).toBe(1);
+    expect(server.notesFetchCount).toBe(1);
+
+    // 2. Second delta check finds matching signature -> skips notes/tasks fetch
+    const second = await engine.syncAll({ ignoreBackoff: false, pullRemote: true, forcePull: false });
+    expect(second.skippedPullUpToDate).toBe(true);
+    expect(second.pulledNotes).toBe(0);
+    expect(server.notesFetchCount).toBe(1);
+    expect(server.statusFetchCount).toBe(2);
+
+    // 3. Laptop adds a new note -> signature changes -> third delta check pulls both notes
+    server.notes.set(2, {
+      id: 2,
+      file_path: "pages/beta.md",
+      title: "Beta",
+      note_type: "page",
+      tags: [],
+      excerpt: "from laptop",
+      raw_content: "from laptop",
+      backlinks: [],
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+    const third = await engine.syncAll({ ignoreBackoff: false, pullRemote: true, forcePull: false });
+    expect(third.skippedPullUpToDate).toBeUndefined();
+    expect(third.pulledNotes).toBe(2);
+    expect(server.notesFetchCount).toBe(2);
+    expect((await repo.getNoteById(2))?.title).toBe("Beta");
+    db.close();
+  });
+
+  it("serializes concurrent SQLite write transactions safely", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const now = new Date().toISOString();
+
+    await Promise.all([
+      repo.createNoteOffline({ title: "Concurrent 1", content: "One" }),
+      repo.createNoteOffline({ title: "Concurrent 2", content: "Two" }),
+      repo.upsertNotesFromServer(
+        [
+          {
+            id: 901,
+            file_path: "pages/srv.md",
+            title: "Server Concurrent",
+            note_type: "page",
+            tags: [],
+            excerpt: "Srv",
+            raw_content: "Srv",
+            backlinks: [],
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+          },
+        ],
+        false
+      ),
+      repo.setSyncMetadata("concurrent_key", "ok"),
+    ]);
+
+    const all = await repo.listNotes();
+    expect(all).toHaveLength(3);
+    expect(await repo.getSyncMetadata("concurrent_key")).toBe("ok");
+    db.close();
   });
 });

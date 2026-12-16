@@ -1,14 +1,46 @@
 import { ApiError, LarperApiClient, NetworkError } from "@/api/client";
 import type { LarperRepository } from "@/db/repository";
-import type { OutboxOperation } from "@/types/api";
+import type {
+  NoteSummary,
+  OutboxOperation,
+  SyncStatusResponse,
+  TaskItem,
+} from "@/types/api";
 
 export const MAX_BACKOFF_MS = 5 * 60 * 1000; // 5 minutes
 export const BASE_BACKOFF_MS = 2_000;
+export const DEFAULT_SYNC_PAGE_SIZE = 200;
 
 export function computeBackoffMs(retryCount: number): number {
   if (retryCount <= 0) return BASE_BACKOFF_MS;
   const exp = Math.min(10, retryCount - 1);
   return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, exp));
+}
+
+export function buildRemoteSyncSignature(status: SyncStatusResponse): string {
+  return [
+    status.note_count,
+    status.active_task_count,
+    status.completed_task_count,
+    status.deleted_note_count ?? 0,
+    status.deleted_task_count ?? 0,
+    status.max_note_revision,
+    status.max_task_revision,
+    status.last_note_updated_at ?? "",
+    status.last_task_updated_at ?? "",
+  ].join("|");
+}
+
+export interface SyncAllOptions {
+  ignoreBackoff?: boolean;
+  pullRemote?: boolean;
+  forcePull?: boolean;
+}
+
+interface NormalizedSyncOptions {
+  ignoreBackoff: boolean;
+  pullRemote: boolean;
+  forcePull: boolean;
 }
 
 export interface SyncRunSummary {
@@ -17,6 +49,7 @@ export interface SyncRunSummary {
   rejected: number;
   pulledNotes: number;
   pulledTasks: number;
+  skippedPullUpToDate?: boolean;
   skippedReason?: "offline" | "unconfigured" | "backoff" | "empty";
   error?: string;
   syncedAt?: string;
@@ -27,10 +60,13 @@ export interface SyncEngineDeps {
   getClient: () => LarperApiClient | null;
   isNetworkAvailable?: () => Promise<boolean>;
   now?: () => number;
+  pageSize?: number;
 }
 
 export class SyncEngine {
   private inFlight: Promise<SyncRunSummary> | null = null;
+  private queuedOptions: NormalizedSyncOptions | null = null;
+  private lastSummary: SyncRunSummary | null = null;
 
   constructor(private readonly deps: SyncEngineDeps) {}
 
@@ -38,25 +74,128 @@ export class SyncEngine {
     return this.deps.now ? this.deps.now() : Date.now();
   }
 
-  async syncAll(options?: {
-    ignoreBackoff?: boolean;
-    pullRemote?: boolean;
-  }): Promise<SyncRunSummary> {
-    if (this.inFlight) {
-      return this.inFlight;
+  private normalizeOptions(options?: SyncAllOptions): NormalizedSyncOptions {
+    return {
+      ignoreBackoff: options?.ignoreBackoff ?? true,
+      pullRemote: options?.pullRemote ?? true,
+      forcePull: options?.forcePull ?? true,
+    };
+  }
+
+  private mergeQueuedOptions(next: NormalizedSyncOptions): void {
+    if (!this.queuedOptions) {
+      this.queuedOptions = { ...next };
+      return;
+    }
+    this.queuedOptions.ignoreBackoff = this.queuedOptions.ignoreBackoff || next.ignoreBackoff;
+    this.queuedOptions.pullRemote = this.queuedOptions.pullRemote || next.pullRemote;
+    this.queuedOptions.forcePull = this.queuedOptions.forcePull || next.forcePull;
+  }
+
+  private consumeQueuedOptions(): NormalizedSyncOptions | null {
+    const next = this.queuedOptions;
+    this.queuedOptions = null;
+    return next;
+  }
+
+  async syncAll(options?: SyncAllOptions): Promise<SyncRunSummary> {
+    const normalized = this.normalizeOptions(options);
+
+    while (this.inFlight) {
+      this.mergeQueuedOptions(normalized);
+      const current = this.inFlight;
+      try {
+        await current;
+      } catch {
+        // Errors are captured inside SyncRunSummary
+      }
+      if (this.inFlight) {
+        return this.inFlight;
+      }
+      const next = this.consumeQueuedOptions();
+      if (next) {
+        return this.syncAll(next);
+      }
+      return (
+        this.lastSummary ?? {
+          pushed: 0,
+          conflicts: 0,
+          rejected: 0,
+          pulledNotes: 0,
+          pulledTasks: 0,
+        }
+      );
     }
 
-    const promise = this.runSync(options).finally(() => {
-      this.inFlight = null;
-    });
+    const promise = this.runSync(normalized)
+      .then((res) => {
+        this.lastSummary = res;
+        return res;
+      })
+      .finally(() => {
+        this.inFlight = null;
+      });
     this.inFlight = promise;
     return promise;
   }
 
-  private async runSync(options?: {
-    ignoreBackoff?: boolean;
-    pullRemote?: boolean;
-  }): Promise<SyncRunSummary> {
+  private async fetchAllNotes(client: LarperApiClient, pageSize: number): Promise<NoteSummary[]> {
+    const all: NoteSummary[] = [];
+    const seen = new Set<number>();
+    let offset = 0;
+
+    while (true) {
+      const page = await client.listNotes({
+        limit: pageSize,
+        offset,
+        include_content: true,
+      });
+      let added = 0;
+      for (const item of page) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          all.push(item);
+          added += 1;
+        }
+      }
+      if (page.length < pageSize || added === 0) {
+        break;
+      }
+      offset += page.length;
+    }
+
+    return all;
+  }
+
+  private async fetchAllTasks(client: LarperApiClient, pageSize: number): Promise<TaskItem[]> {
+    const all: TaskItem[] = [];
+    const seen = new Set<number>();
+    let offset = 0;
+
+    while (true) {
+      const page = await client.listTasks({
+        status: "all",
+        limit: pageSize,
+        offset,
+      });
+      let added = 0;
+      for (const item of page) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          all.push(item);
+          added += 1;
+        }
+      }
+      if (page.length < pageSize || added === 0) {
+        break;
+      }
+      offset += page.length;
+    }
+
+    return all;
+  }
+
+  private async runSync(options: NormalizedSyncOptions): Promise<SyncRunSummary> {
     const summary: SyncRunSummary = {
       pushed: 0,
       conflicts: 0,
@@ -79,8 +218,8 @@ export class SyncEngine {
       }
     }
 
-    const ignoreBackoff = options?.ignoreBackoff ?? true;
-    const pullRemote = options?.pullRemote ?? true;
+    const { ignoreBackoff, pullRemote, forcePull } = options;
+    const pageSize = Math.max(1, this.deps.pageSize ?? DEFAULT_SYNC_PAGE_SIZE);
 
     // 1. Push ordered outbox operations
     const allOps = await this.deps.repository.listOutboxOperations();
@@ -174,16 +313,52 @@ export class SyncEngine {
       }
     }
 
-    // 2. Pull authoritative notes & tasks from laptop
+    // 2. Pull authoritative notes & tasks from laptop (with delta check when not forced)
     if (pullRemote) {
       try {
+        let nextSignature: string | null = null;
+        try {
+          const remoteStatus = await client.getSyncStatus();
+          nextSignature = buildRemoteSyncSignature(remoteStatus);
+
+          if (!forcePull && summary.pushed === 0 && summary.conflicts === 0) {
+            const [prevSignature, localCounts] = await Promise.all([
+              this.deps.repository.getSyncMetadata("remote_sync_signature"),
+              this.deps.repository.countCachedEntities(),
+            ]);
+            const expectedTaskCount =
+              remoteStatus.active_task_count + remoteStatus.completed_task_count;
+            const localCachePopulated =
+              (remoteStatus.note_count === 0 || localCounts.notes > 0) &&
+              (expectedTaskCount === 0 || localCounts.tasks > 0);
+
+            if (prevSignature && prevSignature === nextSignature && localCachePopulated) {
+              summary.skippedPullUpToDate = true;
+              const syncedAt = new Date(this.currentNow()).toISOString();
+              await this.deps.repository.setSyncMetadata("last_sync_at", syncedAt);
+              await this.deps.repository.setSyncMetadata("last_sync_error", "");
+              summary.syncedAt = syncedAt;
+              return summary;
+            }
+          }
+        } catch (statusErr) {
+          if (statusErr instanceof ApiError && statusErr.status === 404) {
+            nextSignature = null;
+          } else {
+            throw statusErr;
+          }
+        }
+
         const [notes, tasks] = await Promise.all([
-          client.listNotes({ limit: 500, include_content: true }),
-          client.listTasks({ status: "all", limit: 500 }),
+          this.fetchAllNotes(client, pageSize),
+          this.fetchAllTasks(client, pageSize),
         ]);
 
         await this.deps.repository.upsertNotesFromServer(notes, true);
         await this.deps.repository.upsertTasksFromServer(tasks, true);
+        if (nextSignature) {
+          await this.deps.repository.setSyncMetadata("remote_sync_signature", nextSignature);
+        }
 
         summary.pulledNotes = notes.length;
         summary.pulledTasks = tasks.length;
