@@ -20,6 +20,7 @@ import {
   saveConnectionSettings,
   saveThemePreference,
 } from "@/api/credentials";
+import { parsePairingPayload } from "@/api/pairing";
 import { LarperRepository } from "@/db/repository";
 import { getMobileDatabase } from "@/db/storage";
 import { SyncEngine, type SyncRunSummary } from "@/sync/syncEngine";
@@ -30,6 +31,22 @@ import type {
   SyncConflict,
   TaskPriority,
 } from "@/types/api";
+import {
+  consumePendingWidgetToggles,
+  fetchAndroidSystemPalette,
+  pushWidgetSnapshotToAndroid,
+} from "@/widgets/nativeBridge";
+import {
+  buildWidgetSnapshot,
+  DEFAULT_WIDGET_CONFIGS,
+  loadWidgetConfigs,
+  saveWidgetConfigs,
+} from "@/widgets/store";
+import type {
+  AllWidgetConfigs,
+  SystemDynamicPalette,
+  WidgetSyncSnapshot,
+} from "@/widgets/types";
 
 interface AppContextValue {
   ready: boolean;
@@ -48,7 +65,20 @@ interface AppContextValue {
   themeMode: ThemeMode;
   palette: ThemePalette;
   dataVersion: number;
+  widgetConfigs: AllWidgetConfigs;
+  widgetSnapshot: WidgetSyncSnapshot | null;
+  systemDynamicPalette: SystemDynamicPalette | null;
   setThemeMode: (mode: ThemeMode) => Promise<void>;
+  updateWidgetConfigs: (
+    updater:
+      | AllWidgetConfigs
+      | ((prev: AllWidgetConfigs) => AllWidgetConfigs)
+  ) => Promise<void>;
+  refreshSystemDynamicPalette: () => Promise<SystemDynamicPalette | null>;
+  applyPairingPayload: (rawPayload: string) => Promise<{
+    ok: boolean;
+    message: string;
+  }>;
   updateConnectionSettings: (next: ConnectionSettings) => Promise<boolean>;
   testServerConnection: (override?: ConnectionSettings) => Promise<{
     ok: boolean;
@@ -128,6 +158,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [outbox, setOutbox] = useState<OutboxOperation[]>([]);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [dataVersion, setDataVersion] = useState(0);
+  const [widgetConfigs, setWidgetConfigs] = useState<AllWidgetConfigs>(
+    DEFAULT_WIDGET_CONFIGS
+  );
+  const [widgetSnapshot, setWidgetSnapshot] = useState<WidgetSyncSnapshot | null>(
+    null
+  );
+  const [systemDynamicPalette, setSystemDynamicPalette] =
+    useState<SystemDynamicPalette | null>(null);
 
   const client = useMemo(() => {
     if (!settings.serverUrl) return null;
@@ -202,15 +240,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [refreshLocalState]
   );
 
-  // Initialize SQLite, SecureStore settings, and Theme
+  const processNativeWidgetToggles = useCallback(async () => {
+    const repo = repoRef.current;
+    if (!repo) return false;
+    const pendingIds = await consumePendingWidgetToggles();
+    if (pendingIds.length === 0) return false;
+
+    for (const localId of pendingIds) {
+      try {
+        await repo.toggleTaskCompleteOffline(localId);
+      } catch {
+        // Task might no longer exist locally
+      }
+    }
+    await refreshLocalState();
+    if (clientRef.current) {
+      void triggerSync({ ignoreBackoff: true, pullRemote: false });
+    }
+    return true;
+  }, [refreshLocalState, triggerSync]);
+
+  const refreshSystemDynamicPalette = useCallback(async () => {
+    const pal = await fetchAndroidSystemPalette();
+    setSystemDynamicPalette(pal);
+    return pal;
+  }, []);
+
+  // Initialize SQLite, SecureStore settings, Widget configs, and Theme
   useEffect(() => {
     let mounted = true;
     void (async () => {
       try {
-        const [db, loadedSettings, loadedTheme] = await Promise.all([
+        const [db, loadedSettings, loadedTheme, sysPal] = await Promise.all([
           getMobileDatabase(),
           loadConnectionSettings(),
           loadThemePreference(),
+          fetchAndroidSystemPalette(),
         ]);
         if (!mounted) return;
         const repo = new LarperRepository(db);
@@ -219,17 +284,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSettings(loadedSettings);
         setThemeModeState(loadedTheme);
         setColorScheme(loadedTheme);
+        setSystemDynamicPalette(sysPal);
 
-        const [ops, confs, meta] = await Promise.all([
+        const [ops, confs, meta, loadedWidgetConfigs] = await Promise.all([
           repo.listOutboxOperations(),
           repo.listConflicts(),
           repo.getAllSyncMetadata(),
+          loadWidgetConfigs(repo),
         ]);
         if (!mounted) return;
         setOutbox(ops);
         setConflicts(confs);
         setLastSyncAt(meta.last_sync_at || null);
         setLastSyncError(meta.last_sync_error || null);
+        setWidgetConfigs(loadedWidgetConfigs);
+
+        await processNativeWidgetToggles();
       } finally {
         if (mounted) setReady(true);
       }
@@ -237,7 +307,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, [setColorScheme]);
+  }, [setColorScheme, processNativeWidgetToggles]);
+
+  // Keep Android home screen widgets in sync with SQLite & customizations
+  useEffect(() => {
+    if (!ready || !repository) return;
+    let active = true;
+    void (async () => {
+      const snap = await buildWidgetSnapshot(repository, widgetConfigs, themeMode);
+      if (!active) return;
+      setWidgetSnapshot(snap);
+      await pushWidgetSnapshotToAndroid(snap);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [ready, repository, widgetConfigs, themeMode, dataVersion]);
 
   // Trigger initial sync once ready & configured
   useEffect(() => {
@@ -249,12 +334,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Listen to AppState foregrounding
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active" && clientRef.current) {
-        void triggerSync({ ignoreBackoff: true, pullRemote: true });
+      if (nextState === "active") {
+        void refreshSystemDynamicPalette();
+        void processNativeWidgetToggles();
+        if (clientRef.current) {
+          void triggerSync({ ignoreBackoff: true, pullRemote: true });
+        }
       }
     });
     return () => sub.remove();
-  }, [triggerSync]);
+  }, [triggerSync, processNativeWidgetToggles, refreshSystemDynamicPalette]);
 
   // Listen to Expo Network connectivity changes
   useEffect(() => {
@@ -289,6 +378,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await saveThemePreference(mode);
     },
     [setColorScheme]
+  );
+
+  const updateWidgetConfigs = useCallback(
+    async (
+      updater:
+        | AllWidgetConfigs
+        | ((prev: AllWidgetConfigs) => AllWidgetConfigs)
+    ) => {
+      setWidgetConfigs((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        const repo = repoRef.current;
+        if (repo) {
+          void saveWidgetConfigs(repo, next);
+        }
+        return next;
+      });
+    },
+    []
   );
 
   const testServerConnection = useCallback(
@@ -342,6 +449,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return false;
     },
     [testServerConnection, triggerSync]
+  );
+
+  const applyPairingPayload = useCallback(
+    async (rawPayload: string) => {
+      const parsed = parsePairingPayload(rawPayload);
+      if (!parsed) {
+        return {
+          ok: false,
+          message:
+            "Unrecognized QR code. Expected a LARPer pairing QR (larper://pair?...).",
+        };
+      }
+      const nextSettings: ConnectionSettings = {
+        serverUrl: parsed.serverUrl,
+        apiToken: parsed.apiToken || settings.apiToken,
+      };
+      const ok = await updateConnectionSettings(nextSettings);
+      const label = parsed.hostName ? ` (${parsed.hostName})` : "";
+      return {
+        ok,
+        message: ok
+          ? `Paired with ${parsed.serverUrl}${label} & synced!`
+          : `Saved pairing credentials for ${parsed.serverUrl}, but laptop could not be reached yet.`,
+      };
+    },
+    [settings.apiToken, updateConnectionSettings]
   );
 
   const createNote = useCallback(
@@ -498,7 +631,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     themeMode,
     palette: PALETTES[themeMode],
     dataVersion,
+    widgetConfigs,
+    widgetSnapshot,
+    systemDynamicPalette,
     setThemeMode,
+    updateWidgetConfigs,
+    refreshSystemDynamicPalette,
+    applyPairingPayload,
     updateConnectionSettings,
     testServerConnection,
     triggerSync,

@@ -3,6 +3,7 @@ import {
   ArrowRight,
   CheckCircle2,
   FilePlus2,
+  LayoutGrid,
   ListPlus,
   Settings,
   Sparkles,
@@ -133,6 +134,12 @@ export default function DashboardScreen() {
           </View>
           <View className="flex-row items-center gap-2">
             <ConnectionPill compact />
+            <Pressable
+              onPress={() => router.push("/widgets")}
+              className="h-9 w-9 items-center justify-center rounded-full border border-border bg-surface active:opacity-80"
+            >
+              <LayoutGrid size={16} color={palette.amber} />
+            </Pressable>
             <Pressable
               onPress={() => router.push("/ask")}
               className="h-9 w-9 items-center justify-center rounded-full border border-border bg-surface active:opacity-80"

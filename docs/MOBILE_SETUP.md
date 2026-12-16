@@ -2,12 +2,38 @@
 
 LARPer Mobile is an offline-first Android companion for LARPer. Your laptop remains the canonical source of truth for Markdown notes, SQLite metadata, FAISS/BM25 indexes, and RAG retrieval.
 
-## 1. Laptop Backend Setup
+## 1. Authentication (`LARPER_API_TOKEN` & Device Pairing)
 
-1. Optional authentication token (recommended):
-   Add a secret token to `.env` on your laptop:
-   ```dotenv
-   LARPER_API_TOKEN=replace-with-a-random-secret
+Even inside your private Tailscale tailnet, LARPer protects your notes and tasks with a **Bearer API Token**:
+
+- **Automatic Device Tokens (Recommended):**
+  On first run (or whenever you pair a new phone), LARPer generates a random secret (`larp_...`), stores **only its SHA-256 hash** in SQLite (`api_tokens`), and displays a **pairing QR code** in your terminal:
+  ```bash
+  uv run python api_server.py --pair --device "My Android"
+  ```
+  Manage paired devices anytime from the CLI or inside the mobile app (**Settings → Paired Devices**):
+  ```bash
+  uv run python api_server.py --tokens          # List paired device tokens
+  uv run python api_server.py --revoke <id>     # Revoke a lost device
+  uv run python api_server.py --rotate          # Replace tokens for a device
+  ```
+
+- **Static Env Override (`LARPER_API_TOKEN`):**
+  If you prefer a fixed shared secret in `.env`, set:
+  ```dotenv
+  LARPER_API_TOKEN=replace-with-a-random-secret
+  ```
+  Both `LARPER_API_TOKEN` and per-device SQLite tokens are accepted by the API.
+
+## 2. Starting the Backend & Tailscale Serve (No Public Exposure)
+
+Do **not** use `tailscale funnel`. Use `tailscale serve` so traffic stays strictly inside your tailnet over HTTPS.
+
+1. Expose the API privately on port `8443` (leaves any existing port `443` service untouched):
+   ```bash
+   ./scripts/start_tailscale_serve.sh
+   # Equivalent manual command:
+   # tailscale serve --bg --https=8443 http://127.0.0.1:8765
    ```
 
 2. Start the FastAPI companion server (runs alongside your existing workspace):
@@ -18,34 +44,12 @@ LARPer Mobile is an offline-first Android companion for LARPer. Your laptop rema
    ```bash
    uv run python main.py --with-api
    ```
-   By default the server binds to `127.0.0.1:8765`.
 
-## 2. Private HTTPS via Tailscale Serve (No Public Exposure)
-
-Do **not** use `tailscale funnel`. Use `tailscale serve` so traffic stays strictly inside your tailnet over HTTPS.
-
-Run the helper script (or run `tailscale serve` directly on port `8443` so any existing port `443` service stays untouched):
-
-```bash
-./scripts/start_tailscale_serve.sh
-# Equivalent manual command:
-# tailscale serve --bg --https=8443 http://127.0.0.1:8765
-```
-
-Check active mappings:
-```bash
-tailscale serve status
-```
-
-Your private endpoint URL will look like:
-```text
-https://<your-laptop>.<tailnet>.ts.net:8443
-```
-
-Verify from your Android browser or laptop:
-```bash
-curl https://<your-laptop>.<tailnet>.ts.net:8443/api/health
-```
+3. Verify active Tailscale Serve mapping:
+   ```bash
+   tailscale serve status
+   # https://<your-laptop>.<tailnet>.ts.net:8443
+   ```
 
 ## 3. Running LARPer Mobile on Android
 
@@ -55,23 +59,37 @@ curl https://<your-laptop>.<tailnet>.ts.net:8443/api/health
    npm install --legacy-peer-deps
    ```
 
-2. Start Expo for Android:
+2. Run in **Expo Go** (quick JS preview) OR build a **Native Android APK / Dev Build** (required for Android Home Screen Widgets):
    ```bash
    cd mobile
-   npx expo start
+   npx expo start          # Expo Go / Dev Client
+   # OR build native Android app with home screen widgets:
+   npx expo run:android
    ```
-   Scan the QR code in Expo Go on your Android device (or press `a` if connected over `adb` / Android emulator).
 
-   > Note: Because `expo-sqlite` and `expo-secure-store` are included as Expo config plugins in `mobile/app.json`, you can use either Expo Go (SDK 58) or build a standalone Android APK / dev client via `npx expo run:android` or `eas build --platform android`.
+3. **Pair in 1 Tap via QR Code:**
+   - Run `uv run python api_server.py --pair --device "My Android"` on your laptop.
+   - Open **Settings → Scan Laptop Pairing QR** in LARPer Mobile and point your camera at the terminal QR (or tap/open the `larper://pair?...` link).
+   - Credentials are saved encrypted in Android Keystore via `expo-secure-store`.
 
-3. Open **Settings** (gear icon on Home or tap the Connection pill) in LARPer Mobile:
-   - Enter your Tailscale Serve URL: `https://<your-laptop>.<tailnet>.ts.net:8443`
-   - Enter your `LARPER_API_TOKEN` (if configured in `.env`) — stored via `expo-secure-store`
-   - Tap **Test**, then **Save & Sync**
+## 4. Cute Customizable Android Home Screen Widgets
 
-## 4. Offline Outbox & Conflict Handling
+Open **Widget Studio** (grid icon on Home or **Settings → Home Screen Widget Studio**) to customize three native Android widgets:
 
-- Notes and tasks are cached locally in `expo-sqlite` (`larper_mobile.db`).
+- **Today's Sprouts (Tasks):** Active/overdue/high-priority/#tag tasks with one-tap completion directly from your home screen.
+- **Quick Thought (Capture):** Instant launcher buttons for **Note**, **Task**, and **Ask AI**.
+- **Pocket Note:** Displays your latest opened note or a specific pinned Markdown note with tags.
+
+Each widget can be customized independently:
+- **Android Material You** (automatically reads `system_accent1` / `system_neutral1` wallpaper colors on Android 12+)
+- **Cute Pastel Presets** (*Matcha Sprout*, *Peach Cream*, *Lavender Milk*, *Cloud Sky*, *Terracotta Clay*, *Warm Charcoal*)
+- **Custom Hex Accent**, **Mascot Badge** (🌱 🐱 ✨ 📓 ☁️), **Corner Roundness**, **Opacity**, and **Layout Density**.
+
+> Native Android home screen widgets are generated automatically during `expo prebuild` / `npx expo run:android` via `mobile/plugins/withLarperWidgets.js`.
+
+## 5. Offline Outbox, Search & Conflict Handling
+
+- Full Markdown note bodies, metadata, and tasks sync into `expo-sqlite` (`larper_mobile.db`) for complete offline browsing and ranked full-text search (Search tab + In-Note Find).
 - Creates, edits, completions, and deletions write immediately to local SQLite and append a UUID-keyed operation to `outbox_operations`.
 - Failed syncs retry automatically with exponential backoff capped at 5 minutes (`2s -> 4s -> 8s ... -> 5m`), plus immediate sync on app foregrounding and connectivity restoration.
 - If both laptop and Android modify the same note or task revision, LARPer preserves both and surfaces a **Keep Mine** / **Use Laptop** resolution prompt in Home and Settings.

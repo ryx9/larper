@@ -29,7 +29,14 @@
     "plugins": [
       "expo-router",
       "expo-sqlite",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow LARPer to scan the pairing QR code printed by your laptop."
+        }
+      ],
+      "./plugins/withLarperWidgets"
     ]
   }
 }
