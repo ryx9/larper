@@ -9,7 +9,7 @@ import type {
 
 export const MAX_BACKOFF_MS = 5 * 60 * 1000; // 5 minutes
 export const BASE_BACKOFF_MS = 2_000;
-export const DEFAULT_SYNC_PAGE_SIZE = 200;
+export const DEFAULT_SYNC_PAGE_SIZE = 100;
 
 export function computeBackoffMs(retryCount: number): number {
   if (retryCount <= 0) return BASE_BACKOFF_MS;
@@ -52,6 +52,7 @@ export interface SyncRunSummary {
   skippedPullUpToDate?: boolean;
   skippedReason?: "offline" | "unconfigured" | "backoff" | "empty";
   error?: string;
+  rejectionError?: string;
   syncedAt?: string;
 }
 
@@ -220,6 +221,7 @@ export class SyncEngine {
 
     const { ignoreBackoff, pullRemote, forcePull } = options;
     const pageSize = Math.max(1, this.deps.pageSize ?? DEFAULT_SYNC_PAGE_SIZE);
+    let rejectedError: string | null = null;
 
     // 1. Push ordered outbox operations
     const allOps = await this.deps.repository.listOutboxOperations();
@@ -280,11 +282,13 @@ export class SyncEngine {
               await this.deps.repository.markOperationConflict(matched, outcome);
               summary.conflicts += 1;
             } else {
+              const rejectionMsg = outcome.error ?? "Operation rejected";
               await this.deps.repository.markOperationRejected(
                 matched,
-                outcome.error ?? "Operation rejected"
+                rejectionMsg
               );
               summary.rejected += 1;
+              rejectedError = rejectionMsg;
             }
           }
         } catch (err) {
@@ -336,7 +340,13 @@ export class SyncEngine {
               summary.skippedPullUpToDate = true;
               const syncedAt = new Date(this.currentNow()).toISOString();
               await this.deps.repository.setSyncMetadata("last_sync_at", syncedAt);
-              await this.deps.repository.setSyncMetadata("last_sync_error", "");
+              await this.deps.repository.setSyncMetadata(
+                "last_sync_error",
+                rejectedError ?? ""
+              );
+              if (rejectedError) {
+                summary.rejectionError = rejectedError;
+              }
               summary.syncedAt = syncedAt;
               return summary;
             }
@@ -372,7 +382,13 @@ export class SyncEngine {
 
     const syncedAt = new Date(this.currentNow()).toISOString();
     await this.deps.repository.setSyncMetadata("last_sync_at", syncedAt);
-    await this.deps.repository.setSyncMetadata("last_sync_error", "");
+    await this.deps.repository.setSyncMetadata(
+      "last_sync_error",
+      rejectedError ?? ""
+    );
+    if (rejectedError) {
+      summary.rejectionError = rejectedError;
+    }
     summary.syncedAt = syncedAt;
     return summary;
   }

@@ -22,6 +22,7 @@ from src.ingestion.parser.worker import (
     _resolve_references,
 )
 from src.services.exceptions import NotFoundError, RevisionConflictError, ValidationError
+from src.services.locks import get_note_lock
 from src.services.workspace import (
     display_path,
     find_note_path,
@@ -80,14 +81,14 @@ def _purge_embeddings(block_ids: list[int]) -> None:
         log.debug("HierarchicalDB cleanup skipped/failed: %s", exc)
 
 
-async def parse_and_persist_note(
+async def _parse_and_persist_note_unlocked(
     path: Path,
     raw_content: str | None = None,
     *,
     event_type: str = "modified",
     schedule_embeddings: bool = True,
 ) -> dict[str, Any] | None:
-    """Parse a markdown note and persist note, blocks, tags, tasks, and references."""
+    """Parse a markdown note and persist note, blocks, tags, tasks, and references (caller holds lock)."""
     resolved = path.resolve()
     if raw_content is None:
         raw_content = resolved.read_text(encoding="utf-8")
@@ -127,6 +128,24 @@ async def parse_and_persist_note(
         _schedule_note_embeddings(block_ids, blocks, note_id, title, str(resolved))
 
     return await get_note(note_id)
+
+
+async def parse_and_persist_note(
+    path: Path,
+    raw_content: str | None = None,
+    *,
+    event_type: str = "modified",
+    schedule_embeddings: bool = True,
+) -> dict[str, Any] | None:
+    """Parse a markdown note and persist note, blocks, tags, tasks, and references."""
+    resolved = path.resolve()
+    async with get_note_lock(resolved):
+        return await _parse_and_persist_note_unlocked(
+            resolved,
+            raw_content,
+            event_type=event_type,
+            schedule_embeddings=schedule_embeddings,
+        )
 
 
 import time
@@ -492,27 +511,28 @@ async def create_note(
     else:
         full_content = body or f"# {target.stem}\n\n"
 
-    # If appending to existing today's journal when creating a journal entry without explicit file_path
-    if note_type == "journal" and not file_path and target.exists():
-        existing = target.read_text(encoding="utf-8")
-        addition = content.strip()
-        if clean_title and addition:
-            addition = f"## {clean_title}\n\n{addition}"
-        elif clean_title:
-            addition = f"- {clean_title}"
-        sep = "\n\n" if existing and not existing.endswith("\n\n") else ""
-        full_content = f"{existing.rstrip()}{sep}{addition}\n" if addition else existing
-        event_type = "modified"
-    else:
-        event_type = "created"
+    async with get_note_lock(target):
+        # If appending to existing today's journal when creating a journal entry without explicit file_path
+        if note_type == "journal" and not file_path and target.exists():
+            existing = target.read_text(encoding="utf-8")
+            addition = content.strip()
+            if clean_title and addition:
+                addition = f"## {clean_title}\n\n{addition}"
+            elif clean_title:
+                addition = f"- {clean_title}"
+            sep = "\n\n" if existing and not existing.endswith("\n\n") else ""
+            full_content = f"{existing.rstrip()}{sep}{addition}\n" if addition else existing
+            event_type = "modified"
+        else:
+            event_type = "created"
 
-    target.write_text(full_content, encoding="utf-8")
-    note = await parse_and_persist_note(
-        target,
-        full_content,
-        event_type=event_type,
-        schedule_embeddings=schedule_embeddings,
-    )
+        target.write_text(full_content, encoding="utf-8")
+        note = await _parse_and_persist_note_unlocked(
+            target,
+            full_content,
+            event_type=event_type,
+            schedule_embeddings=schedule_embeddings,
+        )
     if not note:
         raise ValidationError("Failed to persist created note")
     return note
@@ -554,14 +574,15 @@ async def update_note(
 
     filepath = (get_active_folder() / existing["file_path"]).resolve()
     filepath.parent.mkdir(parents=True, exist_ok=True)
-    filepath.write_text(new_content, encoding="utf-8")
+    async with get_note_lock(filepath):
+        filepath.write_text(new_content, encoding="utf-8")
 
-    updated = await parse_and_persist_note(
-        filepath,
-        new_content,
-        event_type="modified",
-        schedule_embeddings=schedule_embeddings,
-    )
+        updated = await _parse_and_persist_note_unlocked(
+            filepath,
+            new_content,
+            event_type="modified",
+            schedule_embeddings=schedule_embeddings,
+        )
     if not updated:
         raise NotFoundError(f"Note {note_id} could not be updated")
     return updated
@@ -600,24 +621,31 @@ async def delete_note_by_path(file_path: str) -> dict[str, Any]:
     abs_path = str(resolved.resolve())
     note_id: int | None = None
 
-    async with get_connection() as conn:
-        cursor = await conn.execute(
-            "SELECT id FROM notes WHERE file_path IN (?, ?, ?) AND deleted_at IS NULL",
-            (str(file_path), rel_path, abs_path),
-        )
-        row = await cursor.fetchone()
-        if row:
-            note_id = row["id"]
+    async with get_note_lock(resolved):
+        async with get_connection() as conn:
+            cursor = await conn.execute(
+                "SELECT id FROM notes WHERE file_path IN (?, ?, ?) AND deleted_at IS NULL",
+                (str(file_path), rel_path, abs_path),
+            )
+            row = await cursor.fetchone()
+            if row:
+                note_id = row["id"]
 
-    if note_id is not None:
-        await _hard_delete_note_records(note_id, rel_path)
-    elif resolved.exists():
-        resolved.unlink()
+        if note_id is not None:
+            await _hard_delete_note_records_unlocked(note_id, rel_path)
+        elif resolved.exists():
+            resolved.unlink()
 
     return {"deleted": True, "id": note_id, "file_path": rel_path}
 
 
 async def _hard_delete_note_records(note_id: int, rel_path: str) -> None:
+    filepath = (get_active_folder() / rel_path).resolve()
+    async with get_note_lock(filepath):
+        await _hard_delete_note_records_unlocked(note_id, rel_path)
+
+
+async def _hard_delete_note_records_unlocked(note_id: int, rel_path: str) -> None:
     block_ids: list[int] = []
     async with get_connection() as conn:
         cursor = await conn.execute(

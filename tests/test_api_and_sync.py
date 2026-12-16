@@ -16,7 +16,14 @@ def api_client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DB_PATH", "notes.db")
     monkeypatch.setattr(settings, "VECTOR_DB_PATH", str(tmp_path / "faiss_index.bin"))
     monkeypatch.setattr(settings, "LARPER_API_TOKEN", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    monkeypatch.setenv("API_KEY", "")
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "")
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "")
+    monkeypatch.setattr(settings, "API_KEY", "")
     monkeypatch.setattr(notes_service, "_schedule_note_embeddings", lambda *a, **kw: None)
     monkeypatch.setattr(notes_service, "_purge_embeddings", lambda *a, **kw: None)
 
@@ -443,5 +450,61 @@ def test_workspace_reconciliation_pagination_and_sync_status(api_client, tmp_pat
     changed = asyncio.run(notes_service.sync_workspace_files(schedule_embeddings=False))
     assert changed >= 1
     assert api_client.get("/api/sync/status").json()["note_count"] == 2
+
+
+def test_concurrent_create_note_and_parser_race_free(api_client, tmp_path):
+    """Simulates mobile CREATE_NOTE racing with watchdog/parser_worker on the same file."""
+    import asyncio
+    from src.ingestion.db.connection import get_connection
+    from src.ingestion.db.notes import upsert_note
+
+    target = tmp_path / "pages" / "Race-Note.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    body = "# Race Note\n\nConcurrent persistence test\n"
+    target.write_text(body, encoding="utf-8")
+
+    async def run_race():
+        # Fire multiple concurrent parse_and_persist_note + direct atomic upsert_note calls
+        results = await asyncio.gather(
+            notes_service.parse_and_persist_note(
+                target, body, event_type="created", schedule_embeddings=False
+            ),
+            notes_service.parse_and_persist_note(
+                target, body, event_type="modified", schedule_embeddings=False
+            ),
+            upsert_note(str(target), "Race Note", "page", body, "modified"),
+        )
+        async with get_connection() as conn:
+            cursor = await conn.execute(
+                "SELECT id, title, deleted_at FROM notes WHERE file_path = ?",
+                (str(target.resolve()),),
+            )
+            rows = await cursor.fetchall()
+        return results, rows
+
+    results, rows = asyncio.run(run_race())
+    assert results[0] is not None
+    assert results[1] is not None
+    assert results[2] > 0
+    assert len(rows) == 1
+    assert rows[0]["deleted_at"] is None
+
+
+def test_main_embedded_api_skips_cleanly_when_port_busy():
+    """main._start_api_server returns cleanly if another api_server already holds the port."""
+    import asyncio
+    import socket
+    from main import _start_api_server
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    port = sock.getsockname()[1]
+    try:
+        # Should return cleanly without raising SystemExit or OSError
+        asyncio.run(_start_api_server("127.0.0.1", port))
+    finally:
+        sock.close()
+
 
 

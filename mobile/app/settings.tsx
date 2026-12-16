@@ -176,10 +176,45 @@ export default function SettingsScreen() {
   const handleTest = async () => {
     setTesting(true);
     try {
-      const res = await testServerConnection({ serverUrl, apiToken });
-      setProbeOk(res.ok);
-      setProbeMessage(res.message);
-      if (res.ok) void loadTokens();
+      const trimmedUrl = serverUrl.trim();
+      const trimmedToken = apiToken.trim();
+      const res = await testServerConnection({
+        serverUrl: trimmedUrl,
+        apiToken: trimmedToken,
+      });
+      if (!res.ok) {
+        setProbeOk(false);
+        setProbeMessage(res.message);
+        return;
+      }
+
+      const matchesSaved =
+        trimmedUrl.replace(/\/+$/, "") === settings.serverUrl.replace(/\/+$/, "") &&
+        trimmedToken === settings.apiToken;
+      if (matchesSaved && client) {
+        const syncRes = await triggerSync({
+          ignoreBackoff: true,
+          pullRemote: true,
+          forcePull: true,
+        });
+        if (syncRes?.error) {
+          setProbeOk(false);
+          setProbeMessage(`${res.message} — sync failed: ${syncRes.error}`);
+        } else if (syncRes) {
+          setProbeOk(true);
+          setProbeMessage(
+            `${res.message} • Synced ${syncRes.pulledNotes} notes, ${syncRes.pulledTasks} tasks`
+          );
+          void loadTokens();
+        } else {
+          setProbeOk(true);
+          setProbeMessage(res.message);
+          void loadTokens();
+        }
+      } else {
+        setProbeOk(true);
+        setProbeMessage(`${res.message} — tap Save & Sync to download notes`);
+      }
     } finally {
       setTesting(false);
     }
@@ -188,14 +223,10 @@ export default function SettingsScreen() {
   const handleSaveAndSync = async () => {
     setTesting(true);
     try {
-      const ok = await updateConnectionSettings({ serverUrl, apiToken });
-      setProbeOk(ok);
-      setProbeMessage(
-        ok
-          ? "Saved credentials securely & synced with laptop"
-          : "Saved settings, but could not reach laptop right now"
-      );
-      if (ok) void loadTokens();
+      const result = await updateConnectionSettings({ serverUrl, apiToken });
+      setProbeOk(result.ok);
+      setProbeMessage(result.message);
+      if (result.ok) void loadTokens();
     } finally {
       setTesting(false);
     }

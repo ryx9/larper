@@ -12,6 +12,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { ConnectionPill } from "@/components/ConnectionPill";
 import { NoteCard } from "@/components/NoteCard";
+import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
 import { useApp } from "@/providers/AppProvider";
@@ -26,7 +27,9 @@ export default function NotesScreen() {
     repository,
     dataVersion,
     palette,
+    isConfigured,
     isSyncing,
+    lastSyncError,
     triggerSync,
   } = useApp();
 
@@ -205,12 +208,45 @@ export default function NotesScreen() {
         </ScrollView>
 
         {filteredNotes.length === 0 ? (
-          <View className="items-center rounded-2xl border border-border bg-surface py-10">
-            <FileText size={24} color={palette.muted} />
-            <Text variant="secondary" className="mt-2">
-              No notes match your filter
-            </Text>
-          </View>
+          notes.length === 0 ? (
+            <View className="items-center gap-2.5 rounded-2xl border border-border bg-surface px-4 py-8">
+              <FileText size={24} color={palette.muted} />
+              <Text variant="h3">No cached notes yet</Text>
+              <Text variant="caption" className="text-center">
+                {lastSyncError
+                  ? `Last sync error: ${lastSyncError}`
+                  : isConfigured
+                  ? "Tap Sync Now to download notes from your laptop, or run uv run main.py on your laptop."
+                  : "Pair with your laptop in Settings to download your Markdown vault."}
+              </Text>
+              <View className="mt-1 flex-row gap-2">
+                {isConfigured ? (
+                  <Button
+                    label={isSyncing ? "Syncing..." : "Sync Now"}
+                    variant="sage"
+                    size="sm"
+                    loading={isSyncing}
+                    onPress={() =>
+                      void triggerSync({ ignoreBackoff: true, pullRemote: true, forcePull: true })
+                    }
+                  />
+                ) : null}
+                <Button
+                  label="Connection Settings"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => router.push("/settings")}
+                />
+              </View>
+            </View>
+          ) : (
+            <View className="items-center rounded-2xl border border-border bg-surface py-10">
+              <FileText size={24} color={palette.muted} />
+              <Text variant="secondary" className="mt-2">
+                No notes match your filter
+              </Text>
+            </View>
+          )
         ) : (
           <View className="gap-2.5">
             {filteredNotes.map((note) => (

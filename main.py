@@ -68,8 +68,24 @@ def _blocking_preload() -> None:
 
 async def _start_api_server(host: str, port: int) -> None:
     """Run FastAPI/uvicorn alongside the TUI without starting duplicate workers."""
+    import socket
     import uvicorn
     from src.api.app import create_app
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind((host, port))
+    except OSError as exc:
+        logger.warning(
+            "Companion API port %s:%d is already in use (%s); skipping embedded API server.",
+            host,
+            port,
+            exc,
+        )
+        return
+    finally:
+        probe.close()
 
     api_app = create_app(enable_workers=False)
     config = uvicorn.Config(
@@ -80,10 +96,14 @@ async def _start_api_server(host: str, port: int) -> None:
         access_log=False,
     )
     server = uvicorn.Server(config)
-    await server.serve()
+    server.install_signal_handlers = lambda: None
+    try:
+        await server.serve()
+    except SystemExit as exc:
+        logger.warning("Embedded companion API exited early (code=%s)", exc.code)
 
 
-async def async_main(*, with_api: bool = False) -> None:
+async def async_main(*, with_api: bool | None = None) -> None:
     from config import settings
 
     # ------------------------------------------------------------------
@@ -109,7 +129,8 @@ async def async_main(*, with_api: bool = False) -> None:
     preload_task = asyncio.create_task(_start_preload(),        name="preload")
 
     bg_tasks = [watchdog_task, ingestion_task, sync_task, parser_task, preload_task]
-    if with_api or getattr(settings, "API_ENABLED", False):
+    enable_api = with_api if with_api is not None else getattr(settings, "API_ENABLED", True)
+    if enable_api:
         bg_tasks.append(
             asyncio.create_task(
                 _start_api_server(settings.API_HOST, settings.API_PORT),
@@ -138,7 +159,13 @@ async def async_main(*, with_api: bool = False) -> None:
 
 
 def main() -> None:
-    with_api = "--with-api" in sys.argv[1:]
+    args = sys.argv[1:]
+    if "--no-api" in args:
+        with_api: bool | None = False
+    elif "--with-api" in args:
+        with_api = True
+    else:
+        with_api = None
     asyncio.run(async_main(with_api=with_api))
 
 

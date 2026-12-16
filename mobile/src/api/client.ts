@@ -152,7 +152,7 @@ export class LarperApiClient {
     qs.set("limit", String(params?.limit ?? 300));
     if (params?.offset) qs.set("offset", String(params.offset));
     if (params?.include_content) qs.set("include_content", "true");
-    return this.request<NoteSummary[]>(`/api/notes?${qs.toString()}`);
+    return this.request<NoteSummary[]>(`/api/notes?${qs.toString()}`, { timeoutMs: 30_000 });
   }
 
   async listTokens(): Promise<import("@/types/api").ApiTokenSummary[]> {
@@ -202,7 +202,7 @@ export class LarperApiClient {
     if (params?.q) qs.set("q", params.q);
     qs.set("limit", String(params?.limit ?? 400));
     if (params?.offset) qs.set("offset", String(params.offset));
-    return this.request<TaskItem[]>(`/api/tasks?${qs.toString()}`);
+    return this.request<TaskItem[]>(`/api/tasks?${qs.toString()}`, { timeoutMs: 30_000 });
   }
 
   async search(params: {

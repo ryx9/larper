@@ -736,4 +736,61 @@ describe("LarperRepository + SyncEngine", () => {
     expect(await repo.getSyncMetadata("concurrent_key")).toBe("ok");
     db.close();
   });
+
+  it("preserves rejectionError and last_sync_error when an operation is rejected but pull succeeds", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    const now = new Date().toISOString();
+
+    server.notes.set(10, {
+      id: 10,
+      file_path: "pages/valid.md",
+      title: "Valid Laptop Note",
+      note_type: "page",
+      tags: [],
+      excerpt: "Valid",
+      raw_content: "Valid",
+      backlinks: [],
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+
+    // Update a missing server note -> server returns status: "rejected"
+    await repo.upsertNotesFromServer(
+      [
+        {
+          id: 9999,
+          file_path: "pages/ghost.md",
+          title: "Ghost",
+          note_type: "page",
+          tags: [],
+          excerpt: "Ghost",
+          raw_content: "Ghost",
+          backlinks: [],
+          created_at: now,
+          updated_at: now,
+          revision: 1,
+        },
+      ],
+      false
+    );
+    await repo.updateNoteOffline(9999, { content: "Edited ghost" });
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: server.makeFetch(),
+    });
+    const engine = new SyncEngine({ repository: repo, getClient: () => client });
+
+    const summary = await engine.syncAll({ ignoreBackoff: true, pullRemote: true, forcePull: true });
+    expect(summary.rejected).toBe(1);
+    expect(summary.pulledNotes).toBe(1);
+    expect(summary.error).toBeUndefined();
+    expect(summary.rejectionError).toBe("Note not found");
+    expect(await repo.getSyncMetadata("last_sync_error")).toBe("Note not found");
+    expect((await repo.getNoteById(10))?.title).toBe("Valid Laptop Note");
+    db.close();
+  });
 });

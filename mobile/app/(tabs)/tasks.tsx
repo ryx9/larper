@@ -13,6 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { ConnectionPill } from "@/components/ConnectionPill";
 import { TaskRow } from "@/components/TaskRow";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
 import { todayIsoDate } from "@/lib/markdown";
@@ -26,7 +27,9 @@ export default function TasksScreen() {
     repository,
     dataVersion,
     palette,
+    isConfigured,
     isSyncing,
+    lastSyncError,
     triggerSync,
     toggleTaskComplete,
   } = useApp();
@@ -213,12 +216,44 @@ export default function TasksScreen() {
             <Badge label={String(activeTasks.length)} variant="sage" />
           </View>
           {activeTasks.length === 0 && overdueTasks.length === 0 ? (
-            <View className="items-center rounded-2xl border border-border bg-surface py-8">
-              <CheckCircle2 size={24} color={palette.sage} />
-              <Text variant="secondary" className="mt-2">
-                No matching active tasks
-              </Text>
-            </View>
+            allTasks.length === 0 ? (
+              <View className="items-center gap-2 rounded-2xl border border-border bg-surface px-4 py-8">
+                <CheckCircle2 size={24} color={palette.sage} />
+                <Text variant="h3">No cached tasks yet</Text>
+                <Text variant="caption" className="text-center">
+                  {lastSyncError
+                    ? `Last sync error: ${lastSyncError}`
+                    : isConfigured
+                    ? "Tap Sync Now to download tasks from your laptop."
+                    : "Pair with your laptop in Settings to sync tasks."}
+                </Text>
+                {isConfigured ? (
+                  <Button
+                    label={isSyncing ? "Syncing..." : "Sync Now"}
+                    variant="sage"
+                    size="sm"
+                    loading={isSyncing}
+                    onPress={() =>
+                      void triggerSync({ ignoreBackoff: true, pullRemote: true, forcePull: true })
+                    }
+                  />
+                ) : (
+                  <Button
+                    label="Connection Settings"
+                    variant="secondary"
+                    size="sm"
+                    onPress={() => router.push("/settings")}
+                  />
+                )}
+              </View>
+            ) : (
+              <View className="items-center rounded-2xl border border-border bg-surface py-8">
+                <CheckCircle2 size={24} color={palette.sage} />
+                <Text variant="secondary" className="mt-2">
+                  No matching active tasks
+                </Text>
+              </View>
+            )
           ) : (
             activeTasks.map((task) => (
               <TaskRow

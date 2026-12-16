@@ -80,7 +80,10 @@ interface AppContextValue {
     ok: boolean;
     message: string;
   }>;
-  updateConnectionSettings: (next: ConnectionSettings) => Promise<boolean>;
+  updateConnectionSettings: (next: ConnectionSettings) => Promise<{
+    ok: boolean;
+    message: string;
+  }>;
   testServerConnection: (override?: ConnectionSettings) => Promise<{
     ok: boolean;
     message: string;
@@ -253,7 +256,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         if (res.skippedReason === "offline" || res.error) {
           setIsServerReachable(false);
-        } else if (res.skippedReason !== "unconfigured") {
+        } else if (!res.skippedReason) {
           setIsServerReachable(true);
         }
 
@@ -513,13 +516,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           apiToken: saved.apiToken,
         });
         const probe = await testServerConnection(saved);
-        if (probe.ok) {
-          await triggerSync({ ignoreBackoff: true, pullRemote: true });
+        if (!probe.ok) {
+          return { ok: false, message: probe.message };
         }
-        return probe.ok;
+        const syncRes = await triggerSync({
+          ignoreBackoff: true,
+          pullRemote: true,
+          forcePull: true,
+        });
+        if (syncRes?.error) {
+          return {
+            ok: false,
+            message: `Reachable, but sync failed: ${syncRes.error}`,
+          };
+        }
+        if (syncRes?.rejectionError) {
+          return {
+            ok: true,
+            message: `Synced ${syncRes.pulledNotes} notes & ${syncRes.pulledTasks} tasks (warning: ${syncRes.rejectionError})`,
+          };
+        }
+        return {
+          ok: true,
+          message: `Synced ${syncRes?.pulledNotes ?? 0} notes & ${syncRes?.pulledTasks ?? 0} tasks`,
+        };
       }
       setIsServerReachable(false);
-      return false;
+      return { ok: false, message: "Enter your laptop's Tailscale Serve HTTPS URL." };
     },
     [testServerConnection, triggerSync]
   );
@@ -538,12 +561,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         serverUrl: parsed.serverUrl,
         apiToken: parsed.apiToken || settings.apiToken,
       };
-      const ok = await updateConnectionSettings(nextSettings);
+      const result = await updateConnectionSettings(nextSettings);
       const label = parsed.hostName ? ` (${parsed.hostName})` : "";
-      if (ok) {
+      if (result.ok) {
         return {
           ok: true,
-          message: `Paired with ${parsed.serverUrl}${label} & synced!`,
+          message: `Paired with ${parsed.serverUrl}${label} • ${result.message}`,
         };
       }
       if (!nextSettings.apiToken) {
@@ -554,7 +577,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return {
         ok: false,
-        message: `Saved pairing credentials for ${parsed.serverUrl}, but laptop could not be reached yet (start api_server.py and tap Sync Now).`,
+        message: `Saved pairing credentials for ${parsed.serverUrl}: ${result.message}`,
       };
     },
     [settings.apiToken, updateConnectionSettings]

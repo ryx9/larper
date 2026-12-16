@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any, Dict, List
 
 from src.core.queue import parser_queue
@@ -25,6 +26,7 @@ from src.ingestion.db import (
     get_block_ids_for_note,
 )
 from src.ingestion.parser.core import parse_markdown
+from src.services.locks import get_note_lock
 
 log = logging.getLogger(__name__)
 
@@ -155,85 +157,116 @@ async def parser_worker() -> None:
             title, blocks, tasks, references, block_tags = parse_markdown(
                 event.path, event.raw_content
             )
+            abs_path = str(Path(event.path).resolve())
 
-            # ── SQLite upsert ─────────────────────────────────────────────────
-            note_id = await upsert_note(
-                event.path,
-                title,
-                event.note_type,
-                event.raw_content,
-                event.event_type,
-            )
+            async with get_note_lock(abs_path):
+                # Skip duplicate watchdog bursts / already-persisted API writes
+                async with get_connection() as conn:
+                    cursor = await conn.execute(
+                        """
+                        SELECT n.id, n.raw_content, n.deleted_at,
+                               (SELECT COUNT(*) FROM blocks b WHERE b.note_id = n.id) AS block_count
+                        FROM notes n
+                        WHERE n.file_path = ?
+                        """,
+                        (abs_path,),
+                    )
+                    existing = await cursor.fetchone()
+                if (
+                    existing is not None
+                    and existing["deleted_at"] is None
+                    and (existing["raw_content"] or "") == event.raw_content
+                    and (existing["block_count"] > 0 or not blocks)
+                ):
+                    try:
+                        from src.core.queue import ui_update_queue
 
-            # ── Remove stale embeddings (standard + hierarchical) ─────────────
-            old_block_ids = await get_block_ids_for_note(note_id)
-            if old_block_ids:
-                vector_db.remove_by_block_ids(old_block_ids)
+                        await ui_update_queue.put(event)
+                    except Exception:
+                        pass
+                    log.debug("Skipping duplicate parse for unchanged note: %s", abs_path)
+                    continue
+
+                # ── SQLite upsert ─────────────────────────────────────────────
+                note_id = await upsert_note(
+                    event.path,
+                    title,
+                    event.note_type,
+                    event.raw_content,
+                    event.event_type,
+                )
+                if note_id < 0:
+                    raise RuntimeError(f"upsert_note returned -1 for {abs_path}")
+
+                # ── Remove stale embeddings (standard + hierarchical) ─────────
+                old_block_ids = await get_block_ids_for_note(note_id)
+                if old_block_ids:
+                    vector_db.remove_by_block_ids(old_block_ids)
+                    log.info(
+                        "Removed %d stale embeddings for note %d",
+                        len(old_block_ids),
+                        note_id,
+                    )
+                    # Also purge from hierarchical DB
+                    try:
+                        from src.rag.multi_hierarchical import get_hierarchical_db
+
+                        get_hierarchical_db().remove_block_ids(old_block_ids)
+                    except Exception as exc:
+                        log.debug("hier purge failed: %s", exc)
+
+                # ── Insert blocks / tags / tasks ───────────────────────────────
+                block_ids = await insert_blocks(note_id, blocks)
+
+                local_to_db = {local: db_id for local, db_id in enumerate(block_ids)}
+
+                for bt in block_tags:
+                    bt["block_id"] = local_to_db.get(bt["block_id"])
+                for task in tasks:
+                    task["block_id"] = local_to_db.get(task["block_id"])
+                for ref in references:
+                    ref["source_block_id"] = local_to_db.get(ref["source_block_id"])
+
+                await insert_block_tags(block_ids, block_tags)
+                await insert_tasks(note_id, tasks)
+
+                # ── Notify UI immediately (tasks available) ───────────────────
+                try:
+                    from src.core.queue import ui_update_queue
+
+                    await ui_update_queue.put(event)
+                except Exception:
+                    pass
+
+                # ── Background: standard + hierarchical embeddings ─────────────
+                if block_ids and blocks:
+                    contents = [b["content"] for b in blocks]
+                    # All blocks share the note title and file path
+                    file_path = str(event.path)
+                    titles_list = [title] * len(block_ids)
+                    paths_list = [file_path] * len(block_ids)
+
+                    asyncio.create_task(
+                        _generate_embeddings_async(block_ids, contents, note_id)
+                    )
+                    asyncio.create_task(
+                        _generate_hierarchical_embeddings_async(
+                            block_ids, contents, note_id, titles_list, paths_list
+                        )
+                    )
+
+                # ── References ────────────────────────────────────────────────
+                if references:
+                    resolved = await _resolve_references(references)
+                    if resolved:
+                        await insert_references(note_id, resolved)
+
                 log.info(
-                    "Removed %d stale embeddings for note %d",
-                    len(old_block_ids),
+                    "Processed %s: %s (note_id=%d) – tasks available immediately",
+                    event.event_type,
+                    event.path,
                     note_id,
                 )
-                # Also purge from hierarchical DB
-                try:
-                    from src.rag.multi_hierarchical import get_hierarchical_db
-
-                    get_hierarchical_db().remove_block_ids(old_block_ids)
-                except Exception as exc:
-                    log.debug("hier purge failed: %s", exc)
-
-            # ── Insert blocks / tags / tasks ───────────────────────────────────
-            block_ids = await insert_blocks(note_id, blocks)
-
-            local_to_db = {local: db_id for local, db_id in enumerate(block_ids)}
-
-            for bt in block_tags:
-                bt["block_id"] = local_to_db.get(bt["block_id"])
-            for task in tasks:
-                task["block_id"] = local_to_db.get(task["block_id"])
-            for ref in references:
-                ref["source_block_id"] = local_to_db.get(ref["source_block_id"])
-
-            await insert_block_tags(block_ids, block_tags)
-            await insert_tasks(note_id, tasks)
-
-            # ── Notify UI immediately (tasks available) ───────────────────────
-            try:
-                from src.core.queue import ui_update_queue
-
-                await ui_update_queue.put(event)
-            except Exception:
-                pass
-
-            # ── Background: standard + hierarchical embeddings ─────────────────
-            if block_ids and blocks:
-                contents = [b["content"] for b in blocks]
-                # All blocks share the note title and file path
-                file_path = str(event.path)
-                titles_list = [title] * len(block_ids)
-                paths_list = [file_path] * len(block_ids)
-
-                asyncio.create_task(
-                    _generate_embeddings_async(block_ids, contents, note_id)
-                )
-                asyncio.create_task(
-                    _generate_hierarchical_embeddings_async(
-                        block_ids, contents, note_id, titles_list, paths_list
-                    )
-                )
-
-            # ── References ────────────────────────────────────────────────────
-            if references:
-                resolved = await _resolve_references(references)
-                if resolved:
-                    await insert_references(note_id, resolved)
-
-            log.info(
-                "Processed %s: %s (note_id=%d) – tasks available immediately",
-                event.event_type,
-                event.path,
-                note_id,
-            )
 
         except Exception as exc:
             log.error("Parser worker failed: %s", exc)

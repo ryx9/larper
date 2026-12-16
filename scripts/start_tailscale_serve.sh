@@ -70,5 +70,6 @@ else
   echo "  ${SERVE_URL}"
 fi
 
-echo "Start the LARPer companion API server (if not already running):"
-echo "  uv run python api_server.py"
+echo "Start LARPer (if not already running):"
+echo "  uv run main.py               # TUI + embedded companion API"
+echo "  uv run python api_server.py  # headless companion API only"

@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     # ── Mobile / FastAPI companion server ─────────────────────────────────────
     API_HOST: str = "127.0.0.1"
     API_PORT: int = 8765
-    API_ENABLED: bool = False
+    API_ENABLED: bool = True
     LARPER_API_TOKEN: str = ""
 
 

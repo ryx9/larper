@@ -7,7 +7,7 @@ from src.ingestion.db.connection import get_connection
 async def upsert_note(
     file_path: str, title: str, note_type: str, raw_content: str, event_type: str
 ) -> int:
-    """Insert or update a note in the database."""
+    """Insert or update a note in the database atomically."""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     note_id = -1
     # Always use absolute path for DB lookup
@@ -15,36 +15,32 @@ async def upsert_note(
     try:
         async with get_connection() as conn:
             check = await conn.execute(
-                "SELECT id, deleted_at FROM notes WHERE file_path=?", (abs_path,)
+                "SELECT id FROM notes WHERE file_path=?", (abs_path,)
             )
-            existing = await check.fetchone()
+            existed = await check.fetchone() is not None
 
-            if existing:
-                await conn.execute(
-                    """
-                    UPDATE notes
-                    SET title=?,
-                        note_type=?,
-                        raw_content=?,
-                        updated_at=?,
-                        deleted_at=NULL,
-                        revision=COALESCE(revision, 1) + 1
-                    WHERE file_path=?
-                    """,
-                    (title, note_type, raw_content, now, abs_path),
-                )
-                note_id = existing["id"]
-                print(f"--> [DB] Updated note: {title} (ID: {note_id})")
-            else:
-                cursor = await conn.execute(
-                    """
-                    INSERT INTO notes (file_path, title, note_type, raw_content, created_at, updated_at, revision)
-                    VALUES (?, ?, ?, ?, ?, ?, 1)
-                    """,
-                    (abs_path, title, note_type, raw_content, now, now),
-                )
-                note_id = cursor.lastrowid
-                print(f"--> [DB] Created note: {title} (ID: {note_id})")
+            await conn.execute(
+                """
+                INSERT INTO notes (file_path, title, note_type, raw_content, created_at, updated_at, revision)
+                VALUES (?, ?, ?, ?, ?, ?, 1)
+                ON CONFLICT(file_path) DO UPDATE SET
+                    title = excluded.title,
+                    note_type = excluded.note_type,
+                    raw_content = excluded.raw_content,
+                    updated_at = excluded.updated_at,
+                    deleted_at = NULL,
+                    revision = COALESCE(notes.revision, 1) + 1
+                """,
+                (abs_path, title, note_type, raw_content, now, now),
+            )
+            id_cursor = await conn.execute(
+                "SELECT id FROM notes WHERE file_path=?", (abs_path,)
+            )
+            row = await id_cursor.fetchone()
+            if row is not None:
+                note_id = int(row["id"])
+                verb = "Updated" if existed else "Created"
+                print(f"--> [DB] {verb} note: {title} (ID: {note_id})")
 
             await conn.commit()
         try:
