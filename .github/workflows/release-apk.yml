@@ -42,18 +42,17 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK 37, Build Tools, NDK & CMake
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          yes | sdkmanager \
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          yes | "$SDKMANAGER" \
             "platforms;android-37.0" \
             "build-tools;37.0.0" \
             "ndk;27.1.12297006" \
