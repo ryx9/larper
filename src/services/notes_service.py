@@ -229,6 +229,7 @@ async def list_notes(
     q: str | None = None,
     limit: int = 100,
     offset: int = 0,
+    include_content: bool = False,
 ) -> list[dict[str, Any]]:
     conditions = ["n.deleted_at IS NULL"]
     params: list[Any] = []
@@ -280,7 +281,7 @@ async def list_notes(
         _serialize_note_row(
             r,
             tags=tags_map.get(r["id"], []),
-            include_content=False,
+            include_content=include_content,
         )
         for r in rows
     ]

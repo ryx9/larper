@@ -148,6 +148,21 @@ async def _create_block_tags_table(conn: aiosqlite.Connection) -> None:
     """)
 
 
+async def _create_api_tokens_table(conn: aiosqlite.Connection) -> None:
+    """Create api_tokens table for paired mobile device bearer tokens."""
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS api_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            token_prefix TEXT NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL,
+            created_at DATETIME NOT NULL,
+            last_used_at DATETIME NULLABLE,
+            revoked_at DATETIME NULLABLE
+        )
+    """)
+
+
 async def _create_indices(conn: aiosqlite.Connection) -> None:
     """Create all indices for query performance."""
     indices = [
@@ -159,6 +174,7 @@ async def _create_indices(conn: aiosqlite.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_tasks_todolist_id ON tasks(todolist_id);",
         "CREATE INDEX IF NOT EXISTS idx_sync_log_logged_at ON sync_log(logged_at);",
         "CREATE INDEX IF NOT EXISTS idx_sync_operations_applied_at ON sync_operations(applied_at);",
+        "CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);",
         "CREATE INDEX IF NOT EXISTS idx_block_references_source ON block_references(source_block_id);",
         "CREATE INDEX IF NOT EXISTS idx_block_references_target ON block_references(target_note_id);",
         "CREATE INDEX IF NOT EXISTS idx_block_tags_tag ON block_tags(tag);",
@@ -180,6 +196,7 @@ async def init_db() -> None:
         await _migrate_tasks_table(conn)
         await _create_sync_operations_table(conn)
         await _create_sync_log_table(conn)
+        await _create_api_tokens_table(conn)
         await _create_block_references_table(conn)
         await _create_block_tags_table(conn)
         await _create_indices(conn)

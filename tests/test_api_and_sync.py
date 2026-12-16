@@ -299,3 +299,73 @@ def test_search_and_ask_endpoints(api_client):
     ask_data = ask.json()
     assert ask_data["mode"] == "local_retrieval"
     assert ask_data["answer"]
+
+
+def test_notes_include_content_for_offline_sync(api_client):
+    api_client.post(
+        "/api/notes",
+        json={
+            "title": "Offline Sync Body",
+            "content": "Full body paragraph for mobile offline search #offline",
+            "note_type": "page",
+        },
+    )
+    summary_only = api_client.get("/api/notes").json()
+    assert summary_only[0]["raw_content"] is None
+
+    with_content = api_client.get("/api/notes", params={"include_content": True}).json()
+    assert "Full body paragraph for mobile offline search" in with_content[0]["raw_content"]
+
+
+def test_device_token_lifecycle_and_qr_pairing(api_client):
+    import asyncio
+    from src.services import auth_service
+
+    created = asyncio.run(auth_service.create_api_token("Pixel 9"))
+    raw_token = created["token"]
+    assert raw_token.startswith("larp_")
+
+    # Health stays reachable but advertises auth_required=True
+    health = api_client.get("/api/health").json()
+    assert health["auth_required"] is True
+
+    # Missing/wrong token is rejected
+    assert api_client.get("/api/notes").status_code == 401
+    assert (
+        api_client.get("/api/notes", headers={"Authorization": "Bearer wrong"}).status_code
+        == 401
+    )
+
+    headers = {"Authorization": f"Bearer {raw_token}"}
+    assert api_client.get("/api/notes", headers=headers).status_code == 200
+
+    # Mint second device token via API
+    second = api_client.post(
+        "/api/tokens", json={"name": "Redmi A3"}, headers=headers
+    )
+    assert second.status_code == 201
+    second_data = second.json()
+    assert second_data["pairing_uri"].startswith("larper://pair?")
+    assert second_data["token"].startswith("larp_")
+
+    qr_ascii = auth_service.render_terminal_qr(second_data["pairing_uri"])
+    assert "█" in qr_ascii
+
+    tokens_list = api_client.get("/api/tokens", headers=headers).json()
+    assert len(tokens_list) == 2
+    assert all("token" not in t and "token_hash" not in t for t in tokens_list)
+
+    # Revoke first token and verify immediate rejection
+    rev = api_client.delete(f"/api/tokens/{created['id']}", headers=headers)
+    assert rev.status_code == 200
+    assert api_client.get("/api/notes", headers=headers).status_code == 401
+
+    # Second token still works
+    assert (
+        api_client.get(
+            "/api/notes",
+            headers={"Authorization": f"Bearer {second_data['token']}"},
+        ).status_code
+        == 200
+    )
+

@@ -1,30 +1,30 @@
 from __future__ import annotations
 
-import hmac
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from config import settings
+from src.services import auth_service
 
 _bearer = HTTPBearer(auto_error=False)
 
 
-def require_api_auth(
+async def require_api_auth(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-) -> None:
-    """Enforce Bearer token auth when LARPER_API_TOKEN is configured."""
-    expected = (getattr(settings, "LARPER_API_TOKEN", "") or "").strip()
-    if not expected:
-        return
+) -> dict | None:
+    """Enforce Bearer token auth when LARPER_API_TOKEN or DB device tokens exist."""
+    if not await auth_service.has_any_active_token():
+        return None
     if not credentials or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing bearer token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not hmac.compare_digest(credentials.credentials, expected):
+    verified = await auth_service.verify_api_token(credentials.credentials)
+    if not verified:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid bearer token",
+            detail="Invalid or revoked bearer token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return verified

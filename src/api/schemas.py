@@ -26,6 +26,7 @@ class NoteSummary(BaseModel):
     note_type: str
     tags: list[str] = Field(default_factory=list)
     excerpt: str = ""
+    raw_content: str | None = None
     created_at: str
     updated_at: str
     revision: int = 1
@@ -34,6 +35,25 @@ class NoteSummary(BaseModel):
 class NoteDetail(NoteSummary):
     raw_content: str = ""
     backlinks: list[BacklinkItem] = Field(default_factory=list)
+
+
+class ApiTokenCreateRequest(BaseModel):
+    name: str = "Android Companion"
+
+
+class ApiTokenSummary(BaseModel):
+    id: int
+    name: str
+    token_prefix: str
+    created_at: str
+    last_used_at: str | None = None
+    revoked_at: str | None = None
+    is_active: bool = True
+
+
+class ApiTokenCreateResponse(ApiTokenSummary):
+    token: str
+    pairing_uri: str
 
 
 class NoteCreateRequest(BaseModel):

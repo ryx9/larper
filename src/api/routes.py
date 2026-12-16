@@ -7,6 +7,9 @@ from fastapi.responses import JSONResponse
 from config import settings
 from src.api.auth import require_api_auth
 from src.api.schemas import (
+    ApiTokenCreateRequest,
+    ApiTokenCreateResponse,
+    ApiTokenSummary,
     AskRequest,
     AskResponse,
     HealthResponse,
@@ -23,7 +26,7 @@ from src.api.schemas import (
     TaskItem,
     TaskUpdateRequest,
 )
-from src.services import notes_service, search_service, sync_service, tasks_service
+from src.services import auth_service, notes_service, search_service, sync_service, tasks_service
 from src.services.exceptions import NotFoundError, RevisionConflictError, ValidationError
 
 router = APIRouter(prefix="/api")
@@ -54,7 +57,7 @@ def _handle_service_error(exc: Exception) -> JSONResponse | None:
 @router.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
     summary = await sync_service.get_sync_status()
-    token_set = bool((getattr(settings, "LARPER_API_TOKEN", "") or "").strip())
+    token_set = await auth_service.has_any_active_token()
     return HealthResponse(
         status="ok",
         auth_required=token_set,
@@ -63,6 +66,44 @@ async def health() -> HealthResponse:
         active_task_count=summary["active_task_count"],
         completed_task_count=summary["completed_task_count"],
     )
+
+
+# ── Paired Device Tokens ──────────────────────────────────────────────────────
+
+
+@router.get(
+    "/tokens",
+    response_model=list[ApiTokenSummary],
+    dependencies=[Depends(require_api_auth)],
+)
+async def list_tokens() -> list[dict]:
+    return await auth_service.list_api_tokens()
+
+
+@router.post(
+    "/tokens",
+    response_model=ApiTokenCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_api_auth)],
+)
+async def create_token(body: ApiTokenCreateRequest) -> dict:
+    created = await auth_service.create_api_token(body.name)
+    serve_url = auth_service.detect_tailscale_serve_url(
+        api_port=int(getattr(settings, "API_PORT", 8765) or 8765)
+    )
+    created["pairing_uri"] = auth_service.build_pairing_uri(serve_url, created["token"])
+    return created
+
+
+@router.delete(
+    "/tokens/{token_id}",
+    dependencies=[Depends(require_api_auth)],
+)
+async def revoke_token(token_id: int) -> dict:
+    ok = await auth_service.revoke_api_token(token_id)
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Token not found")
+    return {"revoked": True, "id": token_id}
 
 
 # ── Notes ─────────────────────────────────────────────────────────────────────
@@ -79,9 +120,15 @@ async def list_notes(
     q: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    include_content: bool = Query(default=False),
 ) -> list[dict]:
     return await notes_service.list_notes(
-        tag=tag, note_type=note_type, q=q, limit=limit, offset=offset
+        tag=tag,
+        note_type=note_type,
+        q=q,
+        limit=limit,
+        offset=offset,
+        include_content=include_content,
     )
 
 
