@@ -5,6 +5,7 @@ import {
   FilePlus2,
   LayoutGrid,
   ListPlus,
+  QrCode,
   Settings,
   Sparkles,
 } from "lucide-react-native";
@@ -37,6 +38,7 @@ export default function DashboardScreen() {
     ready,
     repository,
     dataVersion,
+    isConfigured,
     palette,
     conflicts,
     isSyncing,
@@ -154,6 +156,40 @@ export default function DashboardScreen() {
             </Pressable>
           </View>
         </View>
+
+        {/* First-time QR Pairing Onboarding */}
+        {!isConfigured ? (
+          <Card className="gap-3 border-sage/40 bg-sage-soft/50">
+            <View className="flex-row items-center gap-3">
+              <View className="h-10 w-10 items-center justify-center rounded-xl bg-sage">
+                <QrCode size={20} color="#FFFFFF" />
+              </View>
+              <View className="flex-1">
+                <Text variant="h3">Pair with Your Laptop</Text>
+                <Text variant="caption">
+                  Run `./scripts/start_tailscale_serve.sh` on your laptop and scan the terminal QR
+                </Text>
+              </View>
+            </View>
+            <View className="flex-row gap-2">
+              <Button
+                label="Scan Pairing QR"
+                variant="sage"
+                size="sm"
+                className="flex-1"
+                icon={<QrCode size={14} color="#FFFFFF" />}
+                onPress={() => router.push("/settings?scan=1")}
+              />
+              <Button
+                label="Manual Setup"
+                variant="secondary"
+                size="sm"
+                className="flex-1"
+                onPress={() => router.push("/settings")}
+              />
+            </View>
+          </Card>
+        ) : null}
 
         {/* Conflicts */}
         {conflicts.map((conflict) => (

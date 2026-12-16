@@ -228,12 +228,12 @@ def build_pairing_uri(
 
 
 def render_terminal_qr(payload: str) -> str:
-    """Render a compact terminal-friendly UTF-8 half-block QR code."""
+    """Render a compact terminal-friendly UTF-8 half-block QR code with a full quiet zone."""
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_M,
         box_size=1,
-        border=1,
+        border=3,
     )
     qr.add_data(payload)
     qr.make(fit=True)
@@ -242,11 +242,8 @@ def render_terminal_qr(payload: str) -> str:
     cols = len(matrix[0]) if rows else 0
 
     lines: list[str] = []
-    # Inverted modules (light background on dark terminal -> white = False? Actually standard scanners
-    # read dark modules on light paper, or inverted if contrast is crisp. White quiet zone = True in half-block).
-    # Using light quiet zone (░/█ inverted so dark module = ' ' and light background = '█' or standard):
-    # Wait: dark terminal has black background, so painting light quiet zone with '█' for light (False) and ' ' for dark (True)
-    # gives crisp dark-on-white modules for phone cameras!
+    # Paint light quiet-zone modules with '█' and dark modules with ' ' so cameras
+    # scanning dark terminal themes see crisp dark-on-light finder patterns.
     for r in range(0, rows, 2):
         row_chars: list[str] = []
         top_row = matrix[r]
@@ -262,5 +259,5 @@ def render_terminal_qr(payload: str) -> str:
                 row_chars.append("▄")
             else:
                 row_chars.append("▀")
-        lines.append("".join(row_chars))
+        lines.append("  " + "".join(row_chars))
     return "\n".join(lines)

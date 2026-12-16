@@ -1,10 +1,12 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Clipboard from "expo-clipboard";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   Copy,
+  Flashlight,
   HelpCircle,
   KeyRound,
   LayoutGrid,
@@ -17,10 +19,11 @@ import {
   Trash2,
   X,
 } from "lucide-react-native";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
 
 import { isTailscaleHttpsUrl } from "@/api/credentials";
+import { parsePairingPayload } from "@/api/pairing";
 import { ConflictBanner } from "@/components/ConflictBanner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -33,6 +36,7 @@ import type { ApiTokenCreateResponse, ApiTokenSummary } from "@/types/api";
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const { scan } = useLocalSearchParams<{ scan?: string }>();
   const {
     client,
     settings,
@@ -60,7 +64,10 @@ export default function SettingsScreen() {
 
   const [showTokenHelp, setShowTokenHelp] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [scanHandled, setScanHandled] = useState(false);
+  const [scannerHint, setScannerHint] = useState<string | null>(null);
+  const [torchOn, setTorchOn] = useState(false);
+  const scanLockRef = useRef(false);
+  const autoScanTriggeredRef = useRef(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
 
   const [tokens, setTokens] = useState<ApiTokenSummary[]>([]);
@@ -93,25 +100,66 @@ export default function SettingsScreen() {
     void loadTokens();
   }, [loadTokens]);
 
-  const handleOpenScanner = async () => {
+  const handleOpenScanner = useCallback(async () => {
     if (!cameraPermission?.granted) {
       const granted = await requestCameraPermission();
       if (!granted.granted) {
         Alert.alert(
           "Camera Permission Required",
-          "Allow camera access to scan the QR code printed by `python api_server.py --pair` on your laptop."
+          "Allow camera access to scan the QR code printed by `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair`."
         );
         return;
       }
     }
-    setScanHandled(false);
+    scanLockRef.current = false;
+    setScannerHint(null);
+    setTorchOn(false);
     setScannerOpen(true);
+  }, [cameraPermission?.granted, requestCameraPermission]);
+
+  useEffect(() => {
+    if (scan === "1" && !autoScanTriggeredRef.current) {
+      autoScanTriggeredRef.current = true;
+      void handleOpenScanner();
+    }
+  }, [handleOpenScanner, scan]);
+
+  const handlePastePairing = async () => {
+    const text = (await Clipboard.getStringAsync()).trim();
+    if (!text) {
+      Alert.alert("Clipboard Empty", "Copy the `larper://pair?...` URI from your laptop terminal first.");
+      return;
+    }
+    setScannerOpen(false);
+    setTesting(true);
+    try {
+      const result = await applyPairingPayload(text);
+      setProbeOk(result.ok);
+      setProbeMessage(result.message);
+      if (result.ok) {
+        void loadTokens();
+      }
+    } finally {
+      setTesting(false);
+    }
   };
 
   const handleBarcodeScanned = async (event: { data: string }) => {
-    if (scanHandled) return;
-    setScanHandled(true);
+    if (scanLockRef.current) return;
+    scanLockRef.current = true;
+
+    const parsed = parsePairingPayload(event.data);
+    if (!parsed) {
+      setScannerHint("Not a LARPer pairing QR — point at the terminal QR code");
+      setTimeout(() => {
+        scanLockRef.current = false;
+        setScannerHint(null);
+      }, 1500);
+      return;
+    }
+
     setScannerOpen(false);
+    setTorchOn(false);
     setTesting(true);
     try {
       const result = await applyPairingPayload(event.data);
@@ -225,10 +273,18 @@ export default function SettingsScreen() {
           <View className="flex-1">
             <Text className="font-semibold text-ink">Scan Laptop Pairing QR</Text>
             <Text variant="caption">
-              Run `python api_server.py --pair` on your laptop and scan the terminal QR
+              Run `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair` and scan the terminal QR
             </Text>
           </View>
         </Pressable>
+
+        <Button
+          label="Paste Pairing URI from Clipboard"
+          variant="secondary"
+          size="sm"
+          icon={<ClipboardPaste size={14} color={palette.ink} />}
+          onPress={() => void handlePastePairing()}
+        />
 
         <Input
           label="Tailscale Serve HTTPS URL"
@@ -548,30 +604,66 @@ export default function SettingsScreen() {
       <Modal
         visible={scannerOpen}
         animationType="slide"
-        onRequestClose={() => setScannerOpen(false)}
+        onRequestClose={() => {
+          setTorchOn(false);
+          setScannerOpen(false);
+        }}
       >
         <View className="flex-1 bg-black">
           <CameraView
             style={{ flex: 1 }}
             facing="back"
+            enableTorch={torchOn}
             barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
             onBarcodeScanned={(res) => void handleBarcodeScanned(res)}
           />
           <View className="absolute inset-x-0 top-12 flex-row items-center justify-between px-5">
-            <View className="rounded-full bg-black/70 px-4 py-2">
+            <View className="rounded-full bg-black/75 px-4 py-2">
               <Text className="text-sm font-semibold text-white">
                 Point camera at laptop terminal QR
               </Text>
             </View>
-            <Pressable
-              onPress={() => setScannerOpen(false)}
-              className="h-10 w-10 items-center justify-center rounded-full bg-black/70"
-            >
-              <X size={20} color="#FFFFFF" />
-            </Pressable>
+            <View className="flex-row items-center gap-2">
+              <Pressable
+                onPress={() => setTorchOn((v) => !v)}
+                className="h-10 w-10 items-center justify-center rounded-full bg-black/75"
+              >
+                <Flashlight size={18} color={torchOn ? palette.amber : "#FFFFFF"} />
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setTorchOn(false);
+                  setScannerOpen(false);
+                }}
+                className="h-10 w-10 items-center justify-center rounded-full bg-black/75"
+              >
+                <X size={20} color="#FFFFFF" />
+              </Pressable>
+            </View>
           </View>
-          <View className="pointer-events-none absolute inset-0 items-center justify-center">
-            <View className="h-60 w-60 rounded-3xl border-2 border-white/80" />
+
+          <View className="pointer-events-none absolute inset-0 items-center justify-center gap-4">
+            <View className="h-64 w-64 rounded-3xl border-2 border-white/85" />
+            {scannerHint ? (
+              <View className="rounded-full bg-amber px-4 py-1.5">
+                <Text className="text-xs font-semibold text-white">{scannerHint}</Text>
+              </View>
+            ) : null}
+          </View>
+
+          <View className="absolute inset-x-6 bottom-12 items-center gap-3">
+            <Text className="text-center text-xs text-white/80">
+              Run `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair` on your laptop
+            </Text>
+            <Pressable
+              onPress={() => void handlePastePairing()}
+              className="flex-row items-center gap-2 rounded-full bg-white/15 px-4 py-2.5"
+            >
+              <ClipboardPaste size={15} color="#FFFFFF" />
+              <Text className="text-xs font-semibold text-white">
+                Paste Pairing URI instead
+              </Text>
+            </Pressable>
           </View>
         </View>
       </Modal>

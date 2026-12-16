@@ -29,11 +29,12 @@ Even inside your private Tailscale tailnet, LARPer protects your notes and tasks
 
 Do **not** use `tailscale funnel`. Use `tailscale serve` so traffic stays strictly inside your tailnet over HTTPS.
 
-1. Expose the API privately on port `8443` (leaves any existing port `443` service untouched):
+1. Expose the API privately on port `8443` and print a terminal pairing QR code (leaves any existing port `443` service untouched):
    ```bash
    ./scripts/start_tailscale_serve.sh
    # Equivalent manual command:
    # tailscale serve --bg --https=8443 http://127.0.0.1:8765
+   # uv run python api_server.py --pair
    ```
 
 2. Start the FastAPI companion server (runs alongside your existing workspace):

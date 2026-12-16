@@ -467,11 +467,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
       const ok = await updateConnectionSettings(nextSettings);
       const label = parsed.hostName ? ` (${parsed.hostName})` : "";
+      if (ok) {
+        return {
+          ok: true,
+          message: `Paired with ${parsed.serverUrl}${label} & synced!`,
+        };
+      }
+      if (!nextSettings.apiToken) {
+        return {
+          ok: false,
+          message: `Saved URL ${parsed.serverUrl}. Run ./scripts/start_tailscale_serve.sh on your laptop and scan the QR with token.`,
+        };
+      }
       return {
-        ok,
-        message: ok
-          ? `Paired with ${parsed.serverUrl}${label} & synced!`
-          : `Saved pairing credentials for ${parsed.serverUrl}, but laptop could not be reached yet.`,
+        ok: false,
+        message: `Saved pairing credentials for ${parsed.serverUrl}, but laptop could not be reached yet (start api_server.py and tap Sync Now).`,
       };
     },
     [settings.apiToken, updateConnectionSettings]

@@ -56,12 +56,12 @@ async def _handle_cli_actions(args: argparse.Namespace) -> bool:
         created = await auth_service.create_api_token(args.device)
         print(f"Revoked {revoked} previous token(s) for '{args.device}'.")
         _print_pairing_banner(serve_url, created["token"], created["name"])
-        return True
+        return not args.serve
 
     if args.pair:
         created = await auth_service.create_api_token(args.device)
         _print_pairing_banner(serve_url, created["token"], created["name"])
-        return True
+        return not args.serve
 
     # Auto-create initial token on first server launch if no token exists yet
     if not await auth_service.has_any_active_token():
@@ -80,8 +80,9 @@ def main() -> None:
     parser.add_argument("--host", default=settings.API_HOST, help="Bind host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=settings.API_PORT, help="Bind port (default 8765)")
     parser.add_argument("--no-workers", action="store_true", help="Disable background watchdog/parser workers")
-    parser.add_argument("--pair", action="store_true", help="Mint a device token, print terminal pairing QR, and exit")
-    parser.add_argument("--rotate", action="store_true", help="Revoke old tokens for --device, mint a fresh QR, and exit")
+    parser.add_argument("--pair", action="store_true", help="Mint a device token and print terminal pairing QR")
+    parser.add_argument("--rotate", action="store_true", help="Revoke old tokens for --device and print a fresh QR")
+    parser.add_argument("--serve", action="store_true", help="Keep running the API server after --pair or --rotate")
     parser.add_argument("--tokens", action="store_true", help="List paired device tokens and exit")
     parser.add_argument("--revoke", type=int, default=None, help="Revoke a paired device token by ID and exit")
     parser.add_argument("--device", default="Android Companion", help="Device label for --pair / --rotate")
