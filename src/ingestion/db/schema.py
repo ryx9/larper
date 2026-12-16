@@ -84,6 +84,13 @@ async def _migrate_tasks_table(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
     if "updated_at" not in columns:
         await conn.execute("ALTER TABLE tasks ADD COLUMN updated_at DATETIME NULLABLE")
+    await conn.execute(
+        """
+        UPDATE tasks
+        SET updated_at = COALESCE(last_synced_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        WHERE updated_at IS NULL
+        """
+    )
 
 
 async def _create_sync_operations_table(conn: aiosqlite.Connection) -> None:
