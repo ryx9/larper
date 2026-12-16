@@ -21,43 +21,10 @@ except ImportError:
     from src.ingestion.db.connection import get_connection
 
 
+from src.services.tasks_service import format_due_date, update_markdown_task_status
+
 # Matches 'todo: my task' or 'done: my task' format
 TASK_PREFIX_RE = re.compile(r"^(\s*)(?:[-*]\s+)?(todo|done)\s*:\s*(.+)$", re.IGNORECASE)
-
-
-def format_due_date(value: str | None, today: date | None = None) -> str:
-    """Format stored ISO due values as concise local dates with optional time."""
-    if not value:
-        return ""
-    today = today or date.today()
-    try:
-        due = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        try:
-            due = datetime.combine(date.fromisoformat(value[:10]), datetime.min.time())
-        except ValueError:
-            return value
-
-    if due.tzinfo is not None:
-        due = due.astimezone()
-    due_day = due.date()
-    difference = (due_day - today).days
-    if difference == 0:
-        label = "Today"
-    elif difference == 1:
-        label = "Tomorrow"
-    elif difference == -1:
-        label = "Yesterday"
-    elif 1 < difference < 7:
-        label = due.strftime("%A")
-    elif due_day.year == today.year:
-        label = due.strftime("%b %d").replace(" 0", " ")
-    else:
-        label = due.strftime("%b %d, %Y").replace(" 0", " ")
-
-    if "T" in value or (" " in value and len(value) > 10):
-        label += f" at {due.strftime('%I:%M %p').lstrip('0')}"
-    return label
 
 
 class TodoItem(ListItem):
@@ -143,60 +110,22 @@ class TodoItem(ListItem):
         """Update task status in database."""
         if self._task_id:
             try:
-                async with get_connection() as conn:
-                    await conn.execute(
-                        "UPDATE tasks SET is_done = ?, sync_status = 'pending' WHERE id = ?",
-                        (1 if self._is_done else 0, self._task_id),
-                    )
-                    await conn.commit()
-                try:
-                    from src.ingestion.sync_worker import trigger_sync
+                from src.services.tasks_service import update_task
 
-                    trigger_sync()
-                except Exception:
-                    pass
+                await update_task(self._task_id, is_done=self._is_done)
             except Exception as e:
                 print(f"Error updating task status: {e}")
 
     async def _update_markdown(self):
         """Update the task status in the source markdown file."""
         try:
-            filepath = store.find_note_path(self._item.file)
-            if not filepath or not filepath.exists():
-                return
-
-            original = filepath.read_text(encoding="utf-8")
-            lines = original.splitlines(keepends=True)
-            target_title = self._item.text.strip()
-
-            for idx, line in enumerate(lines):
-                body_line = line.rstrip("\n")
-
-                # Check if this line contains our task
-                if target_title not in body_line:
-                    continue
-
-                newline = "\n" if line.endswith("\n") else ""
-
-                # 1. Try to match standard markdown tasks: - [ ] or - [x]
-                cb_match = re.match(r"^(\s*[-*]\s+)\[([ xX])\](.*?)$", body_line)
-                if cb_match:
-                    prefix = cb_match.group(1)
-                    rest = cb_match.group(3)
-                    new_box = "[x]" if self._is_done else "[ ]"
-                    lines[idx] = f"{prefix}{new_box}{rest}{newline}"
-                    filepath.write_text("".join(lines), encoding="utf-8")
-                    return
-
-                # 2. Try to match 'todo:' / 'done:' syntax
-                match = TASK_PREFIX_RE.match(body_line)
-                if match:
-                    prefix = match.group(1)  # whitespace/bullet
-                    task_body = match.group(3)
-                    new_status = "done" if self._is_done else "todo"
-                    lines[idx] = f"{prefix}{new_status}: {task_body}{newline}"
-                    filepath.write_text("".join(lines), encoding="utf-8")
-                    return
+            if not self._task_id:
+                update_markdown_task_status(
+                    self._item.file,
+                    title=self._item.text,
+                    is_done=self._is_done,
+                    raw_text=self._raw_text,
+                )
         except Exception as e:
             print(f"Error updating task markdown: {e}")
 
@@ -282,53 +211,24 @@ class TodosPanel(Widget):
         self._update_todos(tasks_with_ids)
 
     async def _get_tasks_with_ids(self) -> list[tuple[Item, int, int, str]]:
-        """Get tasks from database with their IDs, utilizing SQLite's native ISO date handling."""
+        """Get tasks from database with their IDs via shared tasks_service."""
         try:
-            from datetime import date
+            from src.services.tasks_service import list_tasks
 
-            # ISO 8601 date string 'YYYY-MM-DD'
-            today = date.today().isoformat()
-
-            async with get_connection() as conn:
-                cursor = await conn.execute(
-                    """
-                    SELECT 
-                        t.id, 
-                        t.title, 
-                        t.raw_text, 
-                        t.due_date, 
-                        COALESCE(n.file_path, 'Todoist') AS file_path,
-                        t.is_done,
-                        CASE 
-                            WHEN t.due_date IS NOT NULL AND date(t.due_date) = ? THEN 0
-                            WHEN t.due_date IS NOT NULL AND date(t.due_date) < ? THEN 1
-                            WHEN t.due_date IS NOT NULL AND date(t.due_date) > ? THEN 2
-                            ELSE 3
-                        END as priority_group
-                    FROM tasks t
-                                        LEFT JOIN notes n ON t.note_id = n.id
-                    WHERE t.is_deleted = 0 AND t.is_done = 0
-                                            AND (t.note_id IS NULL OR n.deleted_at IS NULL)
-                    ORDER BY 
-                        priority_group ASC,
-                        t.due_date ASC,
-                        t.id ASC
-                """,
-                    (today, today, today),
+            rows = await list_tasks(status="active")
+            tasks = []
+            for row in rows:
+                task = Item(
+                    id=str(row["id"]),
+                    text=row["title"],
+                    file=row["file_path"] or "Todoist",
+                    created_at=datetime.now(),
+                    date=row["due_date"],
                 )
-                rows = await cursor.fetchall()
-
-                tasks = []
-                for row in rows:
-                    task = Item(
-                        id=str(row["id"]),
-                        text=row["title"],
-                        file=row["file_path"],
-                        created_at=datetime.now(),
-                        date=row["due_date"],
-                    )
-                    tasks.append((task, row["id"], row["is_done"], row["raw_text"]))
-                return tasks
+                tasks.append(
+                    (task, row["id"], 1 if row["is_done"] else 0, row["raw_text"])
+                )
+            return tasks
         except Exception as e:
             print(f"Error loading tasks: {e}")
             return []
@@ -373,10 +273,12 @@ class TodosPanel(Widget):
     def action_delete_task(self):
         lv = self.query_one("#todos-list", ListView)
         if lv.index is not None and lv.children:
-            # Mark task as deleted in database
             child = lv.children[lv.index]
             if isinstance(child, TodoItem):
-                # TODO: Implement database delete
+                if child._task_id:
+                    from src.services.tasks_service import delete_task
+
+                    asyncio.create_task(delete_task(child._task_id))
                 lv.remove_child(child)
 
     def action_toggle_done(self):

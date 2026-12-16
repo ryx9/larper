@@ -53,83 +53,28 @@ class Store:
 
     def normalize_note_path(self, filepath: str | Path, *, default_dir: str = "pages") -> str:
         """Return a safe, active-folder-relative markdown path."""
-        raw = str(filepath).strip().strip("\"'")
-        if not raw:
-            raise ValueError("empty note path")
+        from src.services.workspace import normalize_note_path as _normalize
 
-        path = Path(raw).expanduser()
-        if path.is_absolute():
-            try:
-                rel = path.resolve().relative_to(self.get_active_folder())
-            except ValueError as exc:
-                raise ValueError(f"note path is outside active folder: {path}") from exc
-        else:
-            rel = path
-
-        if rel.suffix.lower() != ".md":
-            rel = rel.with_suffix(".md")
-
-        # Normalize journal directory aliases so singular paths like
-        # journal/2026-08-06 and pages/journal/2026-08-06 map to the
-        # canonical journals/ namespace.
-        if rel.parts:
-            first = rel.parts[0].lower()
-            second = rel.parts[1].lower() if len(rel.parts) > 1 else ""
-            if first == "journal":
-                rel = Path("journals", *rel.parts[1:])
-            elif first == "pages" and second in ("journal", "journals"):
-                rel = Path("journals", *rel.parts[2:])
-
-        if default_dir == "pages" and (len(rel.parts) == 1 or rel.parts[0] not in ("pages", "journals")):
-            rel = Path("pages") / rel
-        elif len(rel.parts) == 1 and default_dir:
-            rel = Path(default_dir) / rel
-
-        if any(part in ("", ".", "..") for part in rel.parts):
-            raise ValueError(f"invalid note path: {filepath}")
-
-        return rel.as_posix()
+        return _normalize(
+            filepath,
+            default_dir=default_dir,
+            active_folder=self.get_active_folder(),
+        )
 
     def resolve_note_path(self, filepath: str | Path, *, default_dir: str = "pages") -> Path:
-        return self.get_active_folder() / self.normalize_note_path(
-            filepath, default_dir=default_dir
+        from src.services.workspace import resolve_note_path as _resolve
+
+        return _resolve(
+            filepath,
+            default_dir=default_dir,
+            active_folder=self.get_active_folder(),
         )
 
     def find_note_path(self, reference: str | Path) -> Path:
         """Resolve a note reference from agent/UI text to an existing path if possible."""
-        raw = str(reference).strip().strip("\"'")
-        if not raw:
-            raise ValueError("empty note reference")
+        from src.services.workspace import find_note_path as _find
 
-        path = Path(raw).expanduser()
-        active_folder = self.get_active_folder()
-
-        if path.is_absolute():
-            return path.resolve()
-
-        rel = path if path.suffix.lower() == ".md" else path.with_suffix(".md")
-        direct = active_folder / rel
-        if direct.exists():
-            return direct
-
-        candidates = []
-        for fp in active_folder.rglob(rel.name):
-            if not fp.is_file() or fp.suffix.lower() != ".md":
-                continue
-            try:
-                rel_parts = fp.relative_to(active_folder).parts
-            except ValueError:
-                continue
-            if any(part.startswith(".") for part in rel_parts):
-                continue
-            if len(rel.parts) == 1 or fp.as_posix().endswith(rel.as_posix()):
-                candidates.append(fp)
-
-        if candidates:
-            candidates.sort(key=lambda fp: (len(fp.relative_to(active_folder).parts), str(fp)))
-            return candidates[0]
-
-        return active_folder / self.normalize_note_path(rel, default_dir="pages")
+        return _find(reference, active_folder=self.get_active_folder())
 
     def set_current_file(self, filename: str):
         if not filename:
@@ -179,30 +124,19 @@ class Store:
     async def get_all_tasks_from_db(self) -> list[Item]:
         """Load all incomplete tasks from database."""
         try:
-            async with get_connection() as conn:
-                cursor = await conn.execute("""
-                    SELECT t.title, t.due_date, n.file_path
-                    FROM tasks t
-                    JOIN notes n ON t.note_id = n.id
-                    WHERE t.is_done = 0 AND t.is_deleted = 0
-                    ORDER BY 
-                        CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END,
-                        t.due_date,
-                        t.title
-                """)
-                rows = await cursor.fetchall()
-                
-                tasks = []
-                for row in rows:
-                    task = Item(
-                        id=str(uuid.uuid4())[:8],
-                        text=row['title'],
-                        file=row['file_path'],
-                        created_at=datetime.now(),
-                        date=row['due_date']
-                    )
-                    tasks.append(task)
-                return tasks
+            from src.services.tasks_service import list_tasks
+
+            rows = await list_tasks(status="active")
+            return [
+                Item(
+                    id=str(row["id"]),
+                    text=row["title"],
+                    file=row["file_path"] or "Todoist",
+                    created_at=datetime.now(),
+                    date=row["due_date"],
+                )
+                for row in rows
+            ]
         except Exception:
             return []
 

@@ -433,37 +433,9 @@ class DevWorkspaceApp(App):
     async def _parse_note_now(self, path: Path):
         """Fast task/index metadata update for UI; vector embeddings stay async."""
         try:
-            from src.ingestion.parser.core import parse_markdown
-            from src.ingestion.db.notes import upsert_note
-            from src.ingestion.db.blocks import insert_blocks, insert_references
-            from src.ingestion.db.tasks import insert_tasks
-            from src.ingestion.db.tags import insert_block_tags
+            from src.services.notes_service import parse_and_persist_note
 
-            raw_content = path.read_text(encoding="utf-8")
-            note_type = "journal" if "journals" in path.parts else "page"
-            title, blocks, tasks, references, block_tags = parse_markdown(
-                path, raw_content
-            )
-            note_id = await upsert_note(path, title, note_type, raw_content, "modified")
-            if note_id < 0:
-                return
-
-            block_ids = await insert_blocks(note_id, blocks)
-            local_to_db = {
-                local_idx: db_id for local_idx, db_id in enumerate(block_ids)
-            }
-            for task in tasks:
-                task["block_id"] = local_to_db.get(task["block_id"])
-            for tag in block_tags:
-                tag["block_id"] = local_to_db.get(tag["block_id"])
-            # Remap parser-local block indices to real DB IDs for references too
-            for ref in references:
-                if ref.get("source_block_id") is not None:
-                    ref["source_block_id"] = local_to_db.get(ref["source_block_id"])
-
-            await insert_block_tags(block_ids, block_tags)
-            await insert_tasks(note_id, tasks)
-            await insert_references(note_id, references)
+            await parse_and_persist_note(path, schedule_embeddings=False)
             self._refresh_todos()
         except Exception as exc:
             self._log_agent(f"[red]quick parse failed:[/red] {exc}")

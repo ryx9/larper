@@ -327,74 +327,10 @@ class NotesPanel(Widget):
 
     async def _delete_note_item(self, item: NoteItem):
         try:
-            filepath = store.find_note_path(item.filepath)
-            rel_path = filepath.relative_to(store.get_active_folder()).as_posix()
-            abs_path = str(filepath.resolve())
-            block_ids: list[int] = []
+            from src.services.notes_service import delete_note_by_path
 
-            try:
-                from src.ingestion.db.connection import get_connection
-                async with get_connection() as conn:
-                    cursor = await conn.execute(
-                        "SELECT id FROM notes WHERE file_path IN (?, ?, ?) AND deleted_at IS NULL",
-                        (item.filepath, rel_path, abs_path)
-                    )
-                    row = await cursor.fetchone()
-                    if row:
-                        note_id = row[0]
-                        cursor = await conn.execute(
-                            "SELECT id FROM blocks WHERE note_id = ?", (note_id,)
-                        )
-                        block_ids = [r[0] for r in await cursor.fetchall()]
-
-                if block_ids:
-                    try:
-                        from src.rag.vector_db import _get_vector_db
-                        _get_vector_db().remove_by_block_ids(block_ids)
-                    except Exception as exc:
-                        print(f"Error removing note embeddings: {exc}")
-
-                async with get_connection() as conn:
-                    cursor = await conn.execute(
-                        "SELECT id FROM notes WHERE file_path IN (?, ?, ?)",
-                        (item.filepath, rel_path, abs_path)
-                    )
-                    row = await cursor.fetchone()
-                    if row:
-                        note_id = row[0]
-                        cursor = await conn.execute(
-                            "SELECT name FROM sqlite_master WHERE type='table'"
-                        )
-                        tables = {r[0] for r in await cursor.fetchall()}
-                        for table in ("embeddings", "block_tags", "block_references", "tasks", "events", "blocks"):
-                            if table not in tables:
-                                continue
-                            col_cursor = await conn.execute(f"PRAGMA table_info({table})")
-                            columns = {r[1] for r in await col_cursor.fetchall()}
-                            if table == "block_tags":
-                                await conn.execute(
-                                    "DELETE FROM block_tags WHERE block_id IN (SELECT id FROM blocks WHERE note_id = ?)",
-                                    (note_id,)
-                                )
-                            elif table == "block_references":
-                                await conn.execute(
-                                    "DELETE FROM block_references WHERE source_block_id IN (SELECT id FROM blocks WHERE note_id = ?) OR target_note_id = ?",
-                                    (note_id, note_id)
-                                )
-                            elif "note_id" in columns:
-                                await conn.execute(
-                                    f"DELETE FROM {table} WHERE note_id = ?", (note_id,)
-                                )
-                        if "notes" in tables:
-                            await conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
-                        await conn.commit()
-            except Exception as exc:
-                print(f"Error deleting note from database: {exc}")
-
-            if filepath.exists():
-                filepath.unlink()
-
-            store.remove_note_file(rel_path)
+            result = await delete_note_by_path(item.filepath)
+            store.remove_note_file(result.get("file_path") or item.filepath)
             self.post_message(self.NoteDeleted(item.filepath))
             self.refresh_notes()
         except Exception as exc:

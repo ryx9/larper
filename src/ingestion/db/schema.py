@@ -65,6 +65,13 @@ async def _create_tasks_table(conn: aiosqlite.Connection) -> None:
     """)
 
 
+async def _migrate_notes_table(conn: aiosqlite.Connection) -> None:
+    cursor = await conn.execute("PRAGMA table_info(notes)")
+    columns = {row["name"] for row in await cursor.fetchall()}
+    if "revision" not in columns:
+        await conn.execute("ALTER TABLE notes ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+
+
 async def _migrate_tasks_table(conn: aiosqlite.Connection) -> None:
     cursor = await conn.execute("PRAGMA table_info(tasks)")
     columns = {row["name"] for row in await cursor.fetchall()}
@@ -73,6 +80,26 @@ async def _migrate_tasks_table(conn: aiosqlite.Connection) -> None:
     ):
         if column not in columns:
             await conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT NULLABLE")
+    if "revision" not in columns:
+        await conn.execute("ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+    if "updated_at" not in columns:
+        await conn.execute("ALTER TABLE tasks ADD COLUMN updated_at DATETIME NULLABLE")
+
+
+async def _create_sync_operations_table(conn: aiosqlite.Connection) -> None:
+    """Create sync_operations table for idempotent mobile outbox processing."""
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS sync_operations (
+            operation_id TEXT PRIMARY KEY,
+            operation_type TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id INTEGER NULLABLE,
+            status TEXT NOT NULL,
+            response_json TEXT NOT NULL,
+            created_at DATETIME NOT NULL,
+            applied_at DATETIME NOT NULL
+        )
+    """)
 
 
 async def _create_sync_log_table(conn: aiosqlite.Connection) -> None:
@@ -131,6 +158,7 @@ async def _create_indices(conn: aiosqlite.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_tasks_sync_status ON tasks(sync_status);",
         "CREATE INDEX IF NOT EXISTS idx_tasks_todolist_id ON tasks(todolist_id);",
         "CREATE INDEX IF NOT EXISTS idx_sync_log_logged_at ON sync_log(logged_at);",
+        "CREATE INDEX IF NOT EXISTS idx_sync_operations_applied_at ON sync_operations(applied_at);",
         "CREATE INDEX IF NOT EXISTS idx_block_references_source ON block_references(source_block_id);",
         "CREATE INDEX IF NOT EXISTS idx_block_references_target ON block_references(target_note_id);",
         "CREATE INDEX IF NOT EXISTS idx_block_tags_tag ON block_tags(tag);",
@@ -146,9 +174,11 @@ async def init_db() -> None:
     async with get_connection() as conn:
         print("--> [DB] Initializing database schema...")
         await _create_notes_table(conn)
+        await _migrate_notes_table(conn)
         await _create_blocks_table(conn)
         await _create_tasks_table(conn)
         await _migrate_tasks_table(conn)
+        await _create_sync_operations_table(conn)
         await _create_sync_log_table(conn)
         await _create_block_references_table(conn)
         await _create_block_tags_table(conn)

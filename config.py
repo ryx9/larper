@@ -56,5 +56,11 @@ class Settings(BaseSettings):
     ENABLE_GRAPH_EXPANSION: bool = True
     RAG_DEFAULT_K: int = 6
 
+    # ── Mobile / FastAPI companion server ─────────────────────────────────────
+    API_HOST: str = "127.0.0.1"
+    API_PORT: int = 8765
+    API_ENABLED: bool = False
+    LARPER_API_TOKEN: str = ""
+
 
 settings = Settings()
