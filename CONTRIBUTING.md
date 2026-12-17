@@ -74,11 +74,6 @@ npm run typecheck
 
 ## Licensing of Contributions
 
-LARPer is dual-licensed under either of:
+LARPer is licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE)).
 
-- **MIT License** ([LICENSE-MIT](LICENSE-MIT))
-- **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE))
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in LARPer by you, as defined in the Apache-2.0 license, shall be dual-licensed as above (`MIT OR Apache-2.0`), without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in LARPer by you, as defined in the Apache-2.0 license, shall be licensed under Apache-2.0 without any additional terms or conditions.

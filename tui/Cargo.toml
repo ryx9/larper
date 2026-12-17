@@ -2,7 +2,7 @@
 name = "larper-tui"
 version = "0.2.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 repository = "https://github.com/ryx9/larper"
 description = "Terminal-native Rust TUI for LARPer (notes, tasks, calendar, search, agent)"
 

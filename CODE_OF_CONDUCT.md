@@ -51,9 +51,8 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the project maintainers via GitHub (`https://github.com/ryx9/larper`)
-or email at `rizzwanabdullah@gmail.com`. All complaints will be reviewed and
-investigated promptly and fairly.
+reported to the project maintainer (`@ryx9`) via `https://github.com/ryx9/larper`.
+All complaints will be reviewed and investigated promptly and fairly.
 
 ## Attribution
 

@@ -3,8 +3,8 @@ name = "larper"
 version = "0.1.0"
 description = "Local-first Markdown notes, tasks, hybrid RAG, Rust TUI, and Android companion"
 readme = "README.md"
-license = "MIT OR Apache-2.0"
-license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
     "aiosqlite>=0.22.1",

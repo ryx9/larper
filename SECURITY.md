@@ -9,7 +9,7 @@ LARPer handles local personal notes, SQLite metadata, optional Todoist API token
 If you discover a security issue (for example: authentication bypass in `src/api/auth.py`, path traversal outside `ACTIVE_FOLDER`, token leakage, or command injection):
 
 - **Please do not open a public GitHub issue with exploit details.**
-- Report privately via GitHub Security Advisories (`https://github.com/ryx9/larper/security/advisories/new`) or email `rizzwanabdullah@gmail.com`.
+- Report privately via GitHub Security Advisories (`https://github.com/ryx9/larper/security/advisories/new`) or contact `@ryx9` on GitHub.
 
 Include steps to reproduce, affected files/versions, and potential impact. Maintainers will acknowledge receipt promptly and coordinate a fix before public disclosure.
 
