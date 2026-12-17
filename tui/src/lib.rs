@@ -1,4 +1,6 @@
+pub mod app;
 pub mod calendar;
+pub mod clipboard;
 pub mod config;
 pub mod data;
 pub mod fuzzy;
@@ -6,6 +8,7 @@ pub mod markdown;
 pub mod protocol;
 pub mod state;
 pub mod theme;
+pub mod ui;
 
 pub fn crate_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
