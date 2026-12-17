@@ -1,3 +1,6 @@
+pub mod config;
+pub mod theme;
+
 pub fn crate_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
