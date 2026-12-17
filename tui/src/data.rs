@@ -91,12 +91,62 @@ pub fn load_snapshot(active_folder: &Path, db_path: &Path) -> VaultSnapshot {
     VaultSnapshot { notes, tasks, tags }
 }
 
+fn is_always_excluded_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "node_modules" | "target" | "dist" | "build" | "__pycache__" | "venv" | "vendor"
+        )
+}
+
+fn is_root_repo_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "mobile"
+            | "tui"
+            | "src"
+            | "tests"
+            | "docs"
+            | "scripts"
+            | "vector_db"
+            | "assets"
+            | "examples"
+            | "screenshots"
+    )
+}
+
+fn is_root_repo_doc(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "readme.md"
+            | "contributing.md"
+            | "code_of_conduct.md"
+            | "security.md"
+            | "changelog.md"
+            | "license.md"
+            | "agents.md"
+            | "claude.md"
+            | "support.md"
+            | "authors.md"
+    )
+}
+
 pub fn load_notes_from_disk(active_folder: &Path) -> Vec<NoteEntry> {
     let mut entries = Vec::new();
     if !active_folder.exists() {
         return entries;
     }
-    collect_markdown_files(active_folder, active_folder, &mut entries);
+    let pages_dir = active_folder.join("pages");
+    let journals_dir = active_folder.join("journals");
+    if pages_dir.is_dir() || journals_dir.is_dir() {
+        for dir in [&pages_dir, &journals_dir] {
+            if dir.is_dir() {
+                collect_markdown_files(active_folder, dir, &mut entries);
+            }
+        }
+    } else {
+        collect_markdown_files(active_folder, active_folder, &mut entries);
+    }
     entries.sort_by(|a, b| {
         b.modified_epoch
             .cmp(&a.modified_epoch)
@@ -115,30 +165,12 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<NoteEntry>) {
         };
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.starts_with('.') {
+        if is_always_excluded_dir(&name_str) {
             continue;
         }
         let path = entry.path();
         if ft.is_dir() {
-            // Skip known non-vault directories at project root
-            if dir == root
-                && matches!(
-                    name_str.as_ref(),
-                    "mobile"
-                        | "tui"
-                        | "src"
-                        | "tests"
-                        | "docs"
-                        | "scripts"
-                        | "node_modules"
-                        | "vector_db"
-                        | "target"
-                        | "__pycache__"
-                        | "dist"
-                        | "build"
-                        | "venv"
-                )
-            {
+            if dir == root && is_root_repo_dir(&name_str) {
                 continue;
             }
             collect_markdown_files(root, &path, out);
@@ -154,7 +186,7 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<NoteEntry>) {
             continue;
         };
         let rel_posix = rel.to_string_lossy().replace('\\', "/");
-        if dir == root && rel_posix.eq_ignore_ascii_case("README.md") {
+        if dir == root && is_root_repo_doc(&rel_posix) {
             continue;
         }
         let content = fs::read_to_string(&path).unwrap_or_default();
@@ -929,5 +961,61 @@ mod tests {
                 task_count: 0,
             }]
         );
+    }
+
+    #[test]
+    fn load_notes_ignores_repo_docs_and_repo_dirs_in_structured_vault() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("pages")).unwrap();
+        fs::create_dir_all(root.join("journals")).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join("tui")).unwrap();
+        fs::create_dir_all(root.join("mobile/node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join(".github")).unwrap();
+        fs::create_dir_all(root.join("benchmarks")).unwrap();
+
+        fs::write(root.join("pages/arch.md"), "# Arch").unwrap();
+        fs::write(root.join("journals/2026-12-17.md"), "# Today").unwrap();
+        fs::write(root.join("README.md"), "# Repo Readme").unwrap();
+        fs::write(root.join("CONTRIBUTING.md"), "# Contributing").unwrap();
+        fs::write(root.join("CODE_OF_CONDUCT.md"), "# CoC").unwrap();
+        fs::write(root.join("SECURITY.md"), "# Security").unwrap();
+        fs::write(root.join("CHANGELOG.md"), "# Changelog").unwrap();
+        fs::write(root.join("docs/TUI.md"), "# TUI Docs").unwrap();
+        fs::write(root.join("tui/README.md"), "# Rust TUI").unwrap();
+        fs::write(root.join("mobile/node_modules/pkg/index.md"), "# Pkg").unwrap();
+        fs::write(root.join(".github/PULL_REQUEST_TEMPLATE.md"), "# PR").unwrap();
+        fs::write(root.join("benchmarks/report.md"), "# Bench").unwrap();
+
+        let paths: Vec<String> = load_notes_from_disk(root)
+            .into_iter()
+            .map(|n| n.file_path)
+            .collect();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.contains(&"pages/arch.md".to_string()));
+        assert!(paths.contains(&"journals/2026-12-17.md".to_string()));
+    }
+
+    #[test]
+    fn load_notes_skips_repo_boilerplate_and_build_dirs_in_flat_vault() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join("nested/node_modules/pkg")).unwrap();
+
+        fs::write(root.join("scratch.md"), "# Scratch").unwrap();
+        fs::write(root.join("README.md"), "# Repo Readme").unwrap();
+        fs::write(root.join("CONTRIBUTING.md"), "# Contributing").unwrap();
+        fs::write(root.join("CODE_OF_CONDUCT.md"), "# CoC").unwrap();
+        fs::write(root.join("SECURITY.md"), "# Security").unwrap();
+        fs::write(root.join("docs/TUI.md"), "# Docs").unwrap();
+        fs::write(root.join("nested/node_modules/pkg/readme.md"), "# Dep").unwrap();
+
+        let paths: Vec<String> = load_notes_from_disk(root)
+            .into_iter()
+            .map(|n| n.file_path)
+            .collect();
+        assert_eq!(paths, vec!["scratch.md".to_string()]);
     }
 }

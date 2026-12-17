@@ -203,6 +203,12 @@ async def test_search_tools_list_notes_get_note_and_skip_node_modules(tmp_path, 
 
     (fyp / "proposaltohec.md").write_text("# HEC Proposal\nUAV surveillance\n", encoding="utf-8")
     (node_mod / "README.md").write_text("# Ignore Me\nnode_modules noise\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Repo Readme\nApache 2.0\n", encoding="utf-8")
+    (tmp_path / "CONTRIBUTING.md").write_text("# Contributing\nPull request rules\n", encoding="utf-8")
+    (tmp_path / "CODE_OF_CONDUCT.md").write_text("# Code of Conduct\n", encoding="utf-8")
+    (tmp_path / "SECURITY.md").write_text("# Security\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "TUI.md").write_text("# Rust TUI\nApache 2.0\n", encoding="utf-8")
 
     monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
     monkeypatch.setattr(settings, "DB_PATH", str(tmp_path / "notes.db"))
@@ -222,10 +228,22 @@ async def test_search_tools_list_notes_get_note_and_skip_node_modules(tmp_path, 
     listed = await search_tools.list_notes(folder="pages/fyp")
     assert [n["file_path"] for n in listed] == ["pages/fyp/proposaltohec.md"]
 
+    all_listed = await search_tools.list_notes()
+    assert [n["file_path"] for n in all_listed] == ["pages/fyp/proposaltohec.md"]
+
+    fs_hits = await search_tools.filesystem_search("Apache")
+    assert fs_hits == []
+
+    blocked_readme = await search_tools.get_note("README.md")
+    assert "error" in blocked_readme
+    blocked_doc = await search_tools.get_note("docs/TUI.md")
+    assert "error" in blocked_doc
+
     resolved = await search_tools.get_note("./proposaltohec.md")
     assert resolved["file_path"] == "pages/fyp/proposaltohec.md"
     assert "UAV surveillance" in resolved["content"]
 
     scanned = [p.as_posix() for p in search_tools._iter_vault_notes(tmp_path)]
     assert all("node_modules" not in p for p in scanned)
+    assert all("CONTRIBUTING.md" not in p and "docs/TUI.md" not in p for p in scanned)
 

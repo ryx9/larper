@@ -241,29 +241,26 @@ class NotesPanel(Widget):
 
     async def _load_notes(self) -> list[tuple[str, str, str, str]]:
         try:
+            from src.services.workspace import iter_vault_markdown_files
+
             active_folder = store.get_active_folder()
             rows: list[tuple[float, str, str, str, str]] = []
-            
-            # Search recursively for .md files
-            for fp in active_folder.rglob("*.md"):
+
+            for fp in iter_vault_markdown_files(active_folder):
                 try:
-                    # Skip files in .git or other hidden directories
-                    if any(part.startswith('.') for part in fp.relative_to(active_folder).parts):
-                        continue
-                    
                     content = fp.read_text(errors="replace")
                     rel_path = str(fp.relative_to(active_folder))
-                    
+
                     # Determine subdirectory type based on path
                     if "journals" in rel_path.lower() or "journal" in rel_path.lower():
                         subdir = "journals"
                     else:
                         subdir = "pages"
-                    
+
                     rows.append((fp.stat().st_mtime, fp.name, rel_path, subdir, content))
                 except Exception:
                     pass
-            
+
             rows.sort(key=lambda x: x[0], reverse=True)
             return [(fname, fpath, sub, content) for _, fname, fpath, sub, content in rows]
         except Exception:

@@ -16,6 +16,10 @@ from config import settings
 from src.rag.enhanced_retrieval import search_and_enrich_blocks
 from src.ingestion.db.blocks import get_enriched_blocks_data
 from src.ingestion.db.connection import get_connection
+from src.services.workspace import (
+    is_vault_note_path,
+    iter_vault_markdown_files,
+)
 
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]*", re.IGNORECASE)
 
@@ -37,56 +41,9 @@ def _display_path(file_path: str) -> str:
         return path.as_posix()
 
 
-_EXCLUDED_DIRS = frozenset(
-    {
-        "node_modules",
-        "target",
-        "dist",
-        "build",
-        "__pycache__",
-        "venv",
-        ".venv",
-        ".git",
-        ".cache",
-        "mobile",
-        "tui",
-        "docs",
-        "tests",
-        "src",
-    }
-)
-_ROOT_BOILERPLATE = frozenset(
-    {
-        "readme.md",
-        "contributing.md",
-        "changelog.md",
-        "code_of_conduct.md",
-        "security.md",
-        "license.md",
-    }
-)
-
-
 def _iter_vault_notes(root: Path) -> list[Path]:
     """Yield markdown note files under root, pruning non-vault/build directories."""
-    import os
-
-    has_structured_vault = (root / "pages").is_dir() or (root / "journals").is_dir()
-    found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [
-            d
-            for d in dirnames
-            if not d.startswith(".") and d.lower() not in _EXCLUDED_DIRS
-        ]
-        cur = Path(dirpath)
-        for fname in filenames:
-            if not fname.lower().endswith(".md"):
-                continue
-            if has_structured_vault and cur == root and fname.lower() in _ROOT_BOILERPLATE:
-                continue
-            found.append(cur / fname)
-    return found
+    return iter_vault_markdown_files(root)
 
 
 def _resolve_to_abs(file_path: str) -> Path:
@@ -99,7 +56,7 @@ def _resolve_to_abs(file_path: str) -> Path:
     # Strip leading ~/<project>/ or notes/ alias if present
     expanded = Path(raw).expanduser() if raw.startswith("~") else Path(raw)
     if expanded.is_absolute():
-        if expanded.exists():
+        if expanded.exists() and is_vault_note_path(expanded, active_folder=folder):
             return expanded.resolve()
         # Handle stale absolute paths like ~/Projects/.../notes/fyp/foo.md
         parts = expanded.parts
@@ -108,7 +65,7 @@ def _resolve_to_abs(file_path: str) -> Path:
                 idx = parts.index(anchor)
                 sub = Path(*parts[idx + (1 if anchor == "notes" else 0) :])
                 cand = (folder / sub).resolve()
-                if cand.exists():
+                if cand.exists() and is_vault_note_path(cand, active_folder=folder):
                     return cand
 
     clean = raw.lstrip("./")
@@ -116,17 +73,17 @@ def _resolve_to_abs(file_path: str) -> Path:
         clean = clean[len("notes/") :]
 
     direct = (folder / clean).resolve()
-    if direct.exists():
+    if direct.exists() and is_vault_note_path(direct, active_folder=folder):
         return direct
 
     # Try pages/<clean> or journals/<clean>
     for prefix in ("pages", "journals"):
         cand = (folder / prefix / clean).resolve()
-        if cand.exists():
+        if cand.exists() and is_vault_note_path(cand, active_folder=folder):
             return cand
         if not clean.endswith(".md"):
             cand_md = (folder / prefix / f"{clean}.md").resolve()
-            if cand_md.exists():
+            if cand_md.exists() and is_vault_note_path(cand_md, active_folder=folder):
                 return cand_md
 
     # Search vault markdown files by exact filename, stem, or closest stem match
@@ -145,6 +102,8 @@ def _resolve_to_abs(file_path: str) -> Path:
             if norm_fp == norm_target:
                 return fp.resolve()
 
+    if direct.exists() and not is_vault_note_path(direct, active_folder=folder):
+        return folder / "pages" / Path(clean).name
     return direct
 
 

@@ -1,14 +1,123 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 
 from config import settings
 
+ALWAYS_EXCLUDED_DIRS = frozenset(
+    {
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "__pycache__",
+        "venv",
+        "vendor",
+    }
+)
+ROOT_REPO_DIRS = frozenset(
+    {
+        "mobile",
+        "tui",
+        "src",
+        "tests",
+        "docs",
+        "scripts",
+        "vector_db",
+        "assets",
+        "examples",
+        "screenshots",
+    }
+)
+ROOT_REPO_DOCS = frozenset(
+    {
+        "readme.md",
+        "contributing.md",
+        "code_of_conduct.md",
+        "security.md",
+        "changelog.md",
+        "license.md",
+        "agents.md",
+        "claude.md",
+        "support.md",
+        "authors.md",
+    }
+)
+
 
 def get_active_folder() -> Path:
     """Resolve the active workspace root dynamically from settings."""
     return Path(settings.ACTIVE_FOLDER).resolve()
+
+
+def _has_structured_vault(base: Path) -> bool:
+    return (base / "pages").is_dir() or (base / "journals").is_dir()
+
+
+def is_vault_note_path(
+    path: str | Path,
+    *,
+    active_folder: Path | None = None,
+) -> bool:
+    """Return True if *path* belongs to the note vault rather than repo/build files."""
+    base = (active_folder or get_active_folder()).resolve()
+    try:
+        rel = Path(path).resolve().relative_to(base)
+    except (ValueError, OSError):
+        return False
+
+    if not rel.parts or rel.suffix.lower() != ".md":
+        return False
+
+    if any(
+        part.startswith(".") or part.lower() in ALWAYS_EXCLUDED_DIRS
+        for part in rel.parts
+    ):
+        return False
+
+    if _has_structured_vault(base):
+        return len(rel.parts) >= 2 and rel.parts[0].lower() in ("pages", "journals")
+
+    if len(rel.parts) == 1 and rel.name.lower() in ROOT_REPO_DOCS:
+        return False
+    if len(rel.parts) >= 2 and rel.parts[0].lower() in ROOT_REPO_DIRS:
+        return False
+    return True
+
+
+def iter_vault_markdown_files(active_folder: Path | None = None) -> list[Path]:
+    """Yield markdown note files under active_folder, excluding repo docs and build dirs."""
+    base = (active_folder or get_active_folder()).resolve()
+    if not base.exists():
+        return []
+
+    roots = (
+        [d for d in (base / "pages", base / "journals") if d.is_dir()]
+        if _has_structured_vault(base)
+        else [base]
+    )
+    found: list[Path] = []
+    for scan_root in roots:
+        for dirpath, dirnames, filenames in os.walk(scan_root):
+            cur = Path(dirpath)
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if not d.startswith(".")
+                and d.lower() not in ALWAYS_EXCLUDED_DIRS
+                and not (cur == base and d.lower() in ROOT_REPO_DIRS)
+            ]
+            for fname in filenames:
+                if not fname.lower().endswith(".md") or fname.startswith("."):
+                    continue
+                if cur == base and fname.lower() in ROOT_REPO_DOCS:
+                    continue
+                fp = cur / fname
+                if fp.is_file():
+                    found.append(fp)
+    return found
 
 
 def normalize_note_path(
@@ -89,22 +198,18 @@ def find_note_path(
         except ValueError:
             # Preserve TUI compatibility if caller passed an absolute path
             return resolved
-        return resolved
+        if is_vault_note_path(resolved, active_folder=base) or not resolved.exists():
+            return resolved
+        path = Path(resolved.name)
 
     rel = path if path.suffix.lower() == ".md" else path.with_suffix(".md")
     direct = (base / rel).resolve()
-    if direct.exists():
+    if direct.exists() and is_vault_note_path(direct, active_folder=base):
         return direct
 
     candidates: list[Path] = []
-    for fp in base.rglob(rel.name):
-        if not fp.is_file() or fp.suffix.lower() != ".md":
-            continue
-        try:
-            rel_parts = fp.relative_to(base).parts
-        except ValueError:
-            continue
-        if any(part.startswith(".") for part in rel_parts):
+    for fp in iter_vault_markdown_files(base):
+        if fp.name != rel.name:
             continue
         if len(rel.parts) == 1 or fp.as_posix().endswith(rel.as_posix()):
             candidates.append(fp)
@@ -143,17 +248,21 @@ def iter_markdown_files(active_folder: Path | None = None) -> list[Path]:
 
     roots = [d for d in (base / "pages", base / "journals") if d.is_dir()]
     for root in roots:
-        for fp in root.rglob("*.md"):
-            try:
-                rel_parts = fp.relative_to(base).parts
-            except ValueError:
-                continue
-            if any(part.startswith(".") for part in rel_parts):
-                continue
-            if fp.is_file():
-                try:
-                    files.append((fp.stat().st_mtime, fp))
-                except OSError:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if not d.startswith(".") and d.lower() not in ALWAYS_EXCLUDED_DIRS
+            ]
+            cur = Path(dirpath)
+            for fname in filenames:
+                if not fname.lower().endswith(".md") or fname.startswith("."):
                     continue
+                fp = cur / fname
+                if fp.is_file():
+                    try:
+                        files.append((fp.stat().st_mtime, fp))
+                    except OSError:
+                        continue
     files.sort(key=lambda item: item[0], reverse=True)
     return [fp for _, fp in files]

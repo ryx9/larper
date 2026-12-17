@@ -384,12 +384,14 @@ def _add_todoist_marker(
 
 
 def _append_to_journal(remote: dict, raw_text: str) -> None:
+    from src.services.workspace import iter_vault_markdown_files
+
     todoist_id = str(remote.get("id", ""))
     active_folder = Path(settings.ACTIVE_FOLDER).resolve()
     journals = active_folder / "journals"
     if todoist_id:
         marker = f"<!-- todoist:{todoist_id} -->"
-        for candidate in active_folder.rglob("*.md"):
+        for candidate in iter_vault_markdown_files(active_folder):
             try:
                 if marker in candidate.read_text(encoding="utf-8"):
                     return

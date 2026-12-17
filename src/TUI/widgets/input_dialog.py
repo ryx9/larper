@@ -153,15 +153,14 @@ class FilenameInputDialog(ModalScreen):
                 from ..state.store import store
             except ImportError:
                 from state.store import store
+            from src.services.workspace import iter_vault_markdown_files
 
             folder = store.get_active_folder()
             rows: list[tuple[float, str, str]] = []
-            for fp in folder.rglob("*.md"):
+            for fp in iter_vault_markdown_files(folder):
                 try:
                     rel = fp.relative_to(folder)
                 except ValueError:
-                    continue
-                if any(part.startswith(".") for part in rel.parts):
                     continue
                 rows.append((fp.stat().st_mtime, rel.as_posix(), rel.as_posix()))
             rows.sort(key=lambda x: x[0], reverse=True)
