@@ -19,9 +19,82 @@ use ratatui::backend::CrosstermBackend;
 use std::io::{self, BufRead, BufReader, BufWriter, Stdout, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    mpsc::{self, Receiver, Sender},
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Default)]
+struct InputGateState {
+    paused: bool,
+    parked: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct InputGate {
+    state: Mutex<InputGateState>,
+    parked_cv: Condvar,
+    resume_cv: Condvar,
+}
+
+impl InputGate {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.state.lock().map(|g| g.paused).unwrap_or(false)
+    }
+
+    /// Called by the input reader thread on every loop iteration.
+    /// When `paused` is true, acknowledges via `parked = true` and blocks until resumed.
+    pub fn checkpoint(&self) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        if !guard.paused {
+            return;
+        }
+        guard.parked = true;
+        self.parked_cv.notify_all();
+        while guard.paused {
+            guard = match self.resume_cv.wait(guard) {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+        guard.parked = false;
+    }
+
+    /// Pause the input reader thread and wait until it is parked outside stdin `poll`/`read`.
+    pub fn pause(&self) -> InputPauseGuard<'_> {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.paused = true;
+            while !guard.parked {
+                guard = match self.parked_cv.wait(guard) {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
+        }
+        InputPauseGuard { gate: self }
+    }
+}
+
+pub struct InputPauseGuard<'a> {
+    gate: &'a InputGate,
+}
+
+impl Drop for InputPauseGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.gate.state.lock() {
+            guard.paused = false;
+            self.gate.resume_cv.notify_all();
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CliArgs {
@@ -106,6 +179,7 @@ impl TerminalGuard {
             disable_raw_mode()?;
             execute!(self.terminal.backend_mut(), LeaveAlternateScreen)?;
             self.terminal.show_cursor()?;
+            self.terminal.backend_mut().flush()?;
             self.active = false;
         }
         Ok(())
@@ -116,6 +190,7 @@ impl TerminalGuard {
             enable_raw_mode()?;
             execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
             self.terminal.clear()?;
+            self.terminal.backend_mut().flush()?;
             self.active = true;
         }
         Ok(())
@@ -250,16 +325,20 @@ pub fn run(args: CliArgs) -> Result<(), String> {
         }
     };
 
-    // Input + tick thread
+    // Input + tick thread (paused cleanly whenever external editor runs)
     let input_tx = tx;
+    let input_gate = InputGate::new();
+    let thread_gate = Arc::clone(&input_gate);
     let _input_thread = thread::spawn(move || {
         let tick_rate = Duration::from_millis(200);
         let mut last_tick = Instant::now();
         loop {
-            let timeout = tick_rate
+            thread_gate.checkpoint();
+            let remaining = tick_rate
                 .checked_sub(last_tick.elapsed())
-                .unwrap_or(Duration::from_millis(10));
-            if event::poll(timeout).unwrap_or(false) {
+                .unwrap_or(Duration::from_millis(5));
+            let poll_wait = remaining.min(Duration::from_millis(25));
+            if event::poll(poll_wait).unwrap_or(false) && !thread_gate.is_paused() {
                 match event::read() {
                     Ok(ev) => {
                         if input_tx.send(AppEvent::Input(ev)).is_err() {
@@ -269,7 +348,7 @@ pub fn run(args: CliArgs) -> Result<(), String> {
                     Err(_) => break,
                 }
             }
-            if last_tick.elapsed() >= tick_rate {
+            if !thread_gate.is_paused() && last_tick.elapsed() >= tick_rate {
                 if input_tx.send(AppEvent::Tick).is_err() {
                     break;
                 }
@@ -352,13 +431,25 @@ pub fn run(args: CliArgs) -> Result<(), String> {
             }
         }
 
+        let editor_ran = effects.iter().any(|e| {
+            matches!(
+                e,
+                AppEffect::OpenEditor(_)
+                    | AppEffect::OpenTodayJournal
+                    | AppEffect::CreateAndOpenNote(_)
+            )
+        });
         let should_quit = process_effects(
             effects,
             &config,
             &mut state,
             bridge.as_mut(),
             Some(&mut guard),
+            Some(&input_gate),
         );
+        if editor_ran {
+            while rx.try_recv().is_ok() {}
+        }
         if should_quit {
             break;
         }
@@ -375,6 +466,7 @@ fn open_in_editor(
     config: &Config,
     rel_path: &str,
     guard: Option<&mut TerminalGuard>,
+    input_gate: Option<&InputGate>,
 ) -> Result<(), String> {
     let full = config.active_folder.join(rel_path);
     if !full.exists() {
@@ -385,8 +477,14 @@ fn open_in_editor(
     };
 
     if let Some(g) = guard {
+        let _pause = input_gate.map(InputGate::pause);
         g.suspend().map_err(|e| e.to_string())?;
-        let status = Command::new(&editor).arg(&full).status();
+        let status = Command::new(&editor)
+            .arg(&full)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status();
         let _ = g.resume();
         match status {
             Ok(st) if st.success() => Ok(()),
@@ -404,6 +502,7 @@ fn process_effects(
     state: &mut AppState,
     mut bridge: Option<&mut BridgeProcess>,
     mut guard: Option<&mut TerminalGuard>,
+    input_gate: Option<&InputGate>,
 ) -> bool {
     let today = today_date();
     let mut need_reload = false;
@@ -419,7 +518,7 @@ fn process_effects(
                 Err(e) => state.status_msg = format!("copy failed: {e}"),
             },
             AppEffect::OpenEditor(rel_path) => {
-                match open_in_editor(config, &rel_path, guard.as_deref_mut()) {
+                match open_in_editor(config, &rel_path, guard.as_deref_mut(), input_gate) {
                     Ok(()) => {
                         state.current_file = Some(rel_path.clone());
                         if let Some(b) = bridge.as_deref_mut()
@@ -438,7 +537,9 @@ fn process_effects(
             AppEffect::OpenTodayJournal => {
                 match ensure_today_journal(&config.active_folder, today) {
                     Ok(rel) => {
-                        if let Err(e) = open_in_editor(config, &rel, guard.as_deref_mut()) {
+                        if let Err(e) =
+                            open_in_editor(config, &rel, guard.as_deref_mut(), input_gate)
+                        {
                             state.status_msg = e;
                         } else {
                             state.current_file = Some(rel.clone());
@@ -462,7 +563,9 @@ fn process_effects(
                             .unwrap_or(&full)
                             .to_string_lossy()
                             .replace('\\', "/");
-                        if let Err(e) = open_in_editor(config, &rel, guard.as_deref_mut()) {
+                        if let Err(e) =
+                            open_in_editor(config, &rel, guard.as_deref_mut(), input_gate)
+                        {
                             state.status_msg = e;
                         } else {
                             state.current_file = Some(rel.clone());
@@ -816,13 +919,61 @@ mod tests {
             &mut st,
             None,
             None,
+            None,
         );
         assert!(!quit);
         assert_eq!(st.tasks.len(), 2);
         assert!(st.tasks.iter().any(|t| t.title == "Renamed" && t.is_done));
         assert!(st.tasks.iter().any(|t| t.title == "Followup" && !t.is_done));
 
-        let quit2 = process_effects(vec![AppEffect::Quit], &cfg, &mut st, None, None);
+        let quit2 = process_effects(vec![AppEffect::Quit], &cfg, &mut st, None, None, None);
         assert!(quit2);
+    }
+
+    #[test]
+    fn input_gate_pauses_background_reader_until_guard_drops() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let gate = InputGate::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicUsize::new(0));
+
+        let g_worker = Arc::clone(&gate);
+        let s_worker = Arc::clone(&stop);
+        let t_worker = Arc::clone(&ticks);
+        let handle = thread::spawn(move || {
+            while !s_worker.load(Ordering::Relaxed) {
+                g_worker.checkpoint();
+                if !g_worker.is_paused() {
+                    t_worker.fetch_add(1, Ordering::Relaxed);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        });
+
+        while ticks.load(Ordering::Relaxed) < 3 {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        {
+            let _pause = gate.pause();
+            let snapshot = ticks.load(Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(25));
+            assert_eq!(
+                ticks.load(Ordering::Relaxed),
+                snapshot,
+                "worker must stay parked while InputPauseGuard is held"
+            );
+        }
+
+        let after_resume = ticks.load(Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while ticks.load(Ordering::Relaxed) <= after_resume && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ticks.load(Ordering::Relaxed) > after_resume);
+
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
     }
 }
