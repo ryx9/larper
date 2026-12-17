@@ -48,40 +48,45 @@ export default function NoteDetailScreen() {
     if (!ready || !repository || !id) return;
     let active = true;
     void (async () => {
-      const decoded = decodeURIComponent(id);
-      let found = await repository.getNoteById(decoded);
+      try {
+        const decoded = decodeURIComponent(id);
+        let found = await repository.getNoteById(decoded);
 
-      if (!found && client && /^\d+$/.test(decoded)) {
-        try {
-          const remote = await client.getNote(Number(decoded));
-          await repository.upsertNotesFromServer([remote], false);
-          found = await repository.getNoteById(remote.id);
-        } catch {
-          // Offline or unavailable
+        if (!found && client && /^\d+$/.test(decoded)) {
+          try {
+            const remote = await client.getNote(Number(decoded));
+            await repository.upsertNotesFromServer([remote], false);
+            found = await repository.getNoteById(remote.id);
+          } catch {
+            // Offline or unavailable
+          }
+        } else if (
+          found &&
+          found.server_id !== null &&
+          found.sync_status === "synced" &&
+          client &&
+          !found.raw_content
+        ) {
+          try {
+            const remote = await client.getNote(found.server_id);
+            await repository.upsertNotesFromServer([remote], false);
+            found = await repository.getNoteById(found.local_id);
+          } catch {
+            // Keep cached copy offline
+          }
         }
-      } else if (
-        found &&
-        found.server_id !== null &&
-        found.sync_status === "synced" &&
-        client &&
-        !found.raw_content
-      ) {
-        try {
-          const remote = await client.getNote(found.server_id);
-          await repository.upsertNotesFromServer([remote], false);
-          found = await repository.getNoteById(found.local_id);
-        } catch {
-          // Keep cached copy offline
-        }
-      }
 
-      if (!active) return;
-      setNote(found);
-      if (found) {
-        setDraftTitle(found.title);
-        setDraftContent(found.raw_content);
+        if (!active) return;
+        setNote(found);
+        if (found) {
+          setDraftTitle(found.title);
+          setDraftContent(found.raw_content);
+        }
+      } catch (err) {
+        console.error("Failed to load note:", err);
+      } finally {
+        if (active) setLoading(false);
       }
-      setLoading(false);
     })();
     return () => {
       active = false;
@@ -90,7 +95,9 @@ export default function NoteDetailScreen() {
 
   useEffect(() => {
     if (note?.local_id) {
-      void markNoteOpened(note.local_id);
+      void markNoteOpened(note.local_id).catch(() => {
+        // Non-critical view timestamp
+      });
     }
     // Only log view when opening a new note id
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -118,6 +125,11 @@ export default function NoteDetailScreen() {
         content: draftContent,
       });
       setIsEditing(false);
+    } catch (err) {
+      Alert.alert(
+        "Could not save note",
+        err instanceof Error ? err.message : "Failed to save note changes"
+      );
     } finally {
       setSaving(false);
     }
@@ -128,22 +140,36 @@ export default function NoteDetailScreen() {
     const updated = toggleMarkdownCheckboxLine(note.raw_content, lineIndex);
     if (updated === note.raw_content) return;
     setDraftContent(updated);
-    await updateNote(note.local_id, { content: updated });
+    try {
+      await updateNote(note.local_id, { content: updated });
+    } catch (err) {
+      Alert.alert(
+        "Could not update checklist",
+        err instanceof Error ? err.message : "Failed to update checkbox"
+      );
+    }
   };
 
   const handleOpenWikiLink = async (target: string) => {
     if (!repository) return;
-    const allNotes = await repository.listNotes({ limit: 5000 });
-    const needle = target.trim().toLowerCase();
-    const match = allNotes.find(
-      (n) =>
-        n.title.toLowerCase() === needle ||
-        n.file_path.toLowerCase().endsWith(`${needle}.md`)
-    );
-    if (match) {
-      router.push(`/note/${encodeURIComponent(match.local_id)}`);
-    } else {
-      Alert.alert("Note not cached", `Could not find "${target}" in local notes.`);
+    try {
+      const allNotes = await repository.listNotes({ limit: 5000 });
+      const needle = target.trim().toLowerCase();
+      const match = allNotes.find(
+        (n) =>
+          n.title.toLowerCase() === needle ||
+          n.file_path.toLowerCase().endsWith(`${needle}.md`)
+      );
+      if (match) {
+        router.push(`/note/${encodeURIComponent(match.local_id)}`);
+      } else {
+        Alert.alert("Note not cached", `Could not find "${target}" in local notes.`);
+      }
+    } catch (err) {
+      Alert.alert(
+        "Could not open link",
+        err instanceof Error ? err.message : "Failed to look up linked note"
+      );
     }
   };
 
@@ -159,8 +185,15 @@ export default function NoteDetailScreen() {
           style: "destructive",
           onPress: () => {
             void (async () => {
-              await deleteNote(note.local_id);
-              router.back();
+              try {
+                await deleteNote(note.local_id);
+                router.back();
+              } catch (err) {
+                Alert.alert(
+                  "Could not delete note",
+                  err instanceof Error ? err.message : "Failed to delete note"
+                );
+              }
             })();
           },
         },
@@ -199,6 +232,7 @@ export default function NoteDetailScreen() {
             <View className="flex-row items-center gap-2">
               <Pressable
                 onPress={() => setShowFind((v) => !v)}
+                hitSlop={8}
                 className="rounded-xl border border-border bg-surface p-1.5"
               >
                 <Search
@@ -216,6 +250,7 @@ export default function NoteDetailScreen() {
                     setIsEditing(true);
                   }
                 }}
+                hitSlop={8}
                 className="flex-row items-center gap-1 rounded-xl border border-border bg-surface px-3 py-1.5"
               >
                 {isEditing ? (
@@ -235,6 +270,7 @@ export default function NoteDetailScreen() {
               {isEditing ? (
                 <Pressable
                   onPress={() => setIsEditing(false)}
+                  hitSlop={8}
                   className="rounded-xl border border-border bg-surface p-1.5"
                 >
                   <Eye size={16} color={palette.secondary} />
@@ -242,6 +278,7 @@ export default function NoteDetailScreen() {
               ) : (
                 <Pressable
                   onPress={handleDelete}
+                  hitSlop={8}
                   className="rounded-xl border border-border bg-surface p-1.5"
                 >
                   <Trash2 size={16} color={palette.danger} />
@@ -275,6 +312,7 @@ export default function NoteDetailScreen() {
                 setShowFind(false);
                 setFindQuery("");
               }}
+              hitSlop={8}
             >
               <X size={16} color={palette.secondary} />
             </Pressable>
@@ -320,6 +358,60 @@ export default function NoteDetailScreen() {
           />
           <Badge label={note.file_path} variant="default" />
           <Text variant="caption">Updated {formatRelativeTime(note.updated_at)}</Text>
+        </View>
+
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Button
+            label={isEditing ? (saving ? "Saving..." : "Save") : "Edit Note"}
+            variant={isEditing ? "primary" : "sage"}
+            size="sm"
+            loading={saving}
+            icon={
+              isEditing ? (
+                <Save size={14} color="#FFFFFF" />
+              ) : (
+                <Edit3 size={14} color="#FFFFFF" />
+              )
+            }
+            onPress={() => {
+              if (isEditing) {
+                void handleSave();
+              } else {
+                setDraftTitle(note.title);
+                setDraftContent(note.raw_content);
+                setIsEditing(true);
+              }
+            }}
+          />
+          {isEditing ? (
+            <Button
+              label="Cancel"
+              variant="secondary"
+              size="sm"
+              onPress={() => {
+                setDraftTitle(note.title);
+                setDraftContent(note.raw_content);
+                setIsEditing(false);
+              }}
+            />
+          ) : (
+            <>
+              <Button
+                label={showFind ? "Hide Find" : "Find"}
+                variant="secondary"
+                size="sm"
+                icon={<Search size={14} color={palette.ink} />}
+                onPress={() => setShowFind((v) => !v)}
+              />
+              <Button
+                label="Delete"
+                variant="danger"
+                size="sm"
+                icon={<Trash2 size={14} color="#FFFFFF" />}
+                onPress={handleDelete}
+              />
+            </>
+          )}
         </View>
 
         {isEditing ? (

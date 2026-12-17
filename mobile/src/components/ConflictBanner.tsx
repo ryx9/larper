@@ -1,6 +1,6 @@
 import { AlertTriangle } from "lucide-react-native";
-import React from "react";
-import { View } from "react-native";
+import React, { useState } from "react";
+import { Alert, View } from "react-native";
 
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -10,12 +10,32 @@ import type { SyncConflict } from "@/types/api";
 
 export function ConflictBanner({ conflict }: { conflict: SyncConflict }) {
   const { palette, resolveConflictKeepMine, resolveConflictUseServer } = useApp();
+  const [resolving, setResolving] = useState<"mine" | "server" | null>(null);
   const title =
     typeof conflict.local_snapshot.title === "string"
       ? conflict.local_snapshot.title
       : typeof conflict.server_state.title === "string"
       ? conflict.server_state.title
       : `${conflict.entity_type} #${conflict.entity_server_id}`;
+
+  const handleResolve = async (choice: "mine" | "server") => {
+    if (resolving) return;
+    setResolving(choice);
+    try {
+      if (choice === "mine") {
+        await resolveConflictKeepMine(conflict.conflict_id);
+      } else {
+        await resolveConflictUseServer(conflict.conflict_id);
+      }
+    } catch (err) {
+      Alert.alert(
+        "Could not resolve conflict",
+        err instanceof Error ? err.message : "Failed to apply conflict resolution"
+      );
+    } finally {
+      setResolving(null);
+    }
+  };
 
   return (
     <Card className="border-danger/50 bg-danger-soft/40">
@@ -35,14 +55,18 @@ export function ConflictBanner({ conflict }: { conflict: SyncConflict }) {
           variant="primary"
           size="sm"
           className="flex-1"
-          onPress={() => void resolveConflictKeepMine(conflict.conflict_id)}
+          loading={resolving === "mine"}
+          disabled={resolving !== null}
+          onPress={() => void handleResolve("mine")}
         />
         <Button
           label="Use Laptop"
           variant="secondary"
           size="sm"
           className="flex-1"
-          onPress={() => void resolveConflictUseServer(conflict.conflict_id)}
+          loading={resolving === "server"}
+          disabled={resolving !== null}
+          onPress={() => void handleResolve("server")}
         />
       </View>
     </Card>

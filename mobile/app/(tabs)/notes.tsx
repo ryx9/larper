@@ -106,6 +106,7 @@ export default function NotesScreen() {
       <ScrollView
         className="flex-1"
         contentContainerClassName="gap-3.5 px-4 pb-10 pt-2"
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={isSyncing}

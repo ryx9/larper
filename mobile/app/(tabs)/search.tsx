@@ -11,6 +11,7 @@ import {
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   ScrollView,
   TextInput,
@@ -146,8 +147,12 @@ export default function SearchScreen() {
   const recordSearchTerm = async (term: string) => {
     const clean = term.trim();
     if (!clean || !repository) return;
-    const next = await repository.addRecentSearch(clean);
-    setRecentSearches(next);
+    try {
+      const next = await repository.addRecentSearch(clean);
+      setRecentSearches(next);
+    } catch (err) {
+      console.error("Failed to store recent search:", err);
+    }
   };
 
   const isOfflineResult = !canSearchRemote || searchQuery.isError;
@@ -164,26 +169,30 @@ export default function SearchScreen() {
     if (debouncedQuery) {
       void recordSearchTerm(debouncedQuery);
     }
-    if (repository) {
-      if (item.note_id != null) {
-        const local = await repository.getNoteById(item.note_id);
-        if (local) {
-          router.push(`/note/${encodeURIComponent(local.local_id)}`);
+    try {
+      if (repository) {
+        if (item.note_id != null) {
+          const local = await repository.getNoteById(item.note_id);
+          if (local) {
+            router.push(`/note/${encodeURIComponent(local.local_id)}`);
+            return;
+          }
+          router.push(`/note/${item.note_id}`);
           return;
         }
+        const byPath = await repository.getNoteByPath(item.file_path);
+        if (byPath) {
+          router.push(`/note/${encodeURIComponent(byPath.local_id)}`);
+          return;
+        }
+      }
+      if (item.note_id != null) {
         router.push(`/note/${item.note_id}`);
-        return;
+      } else if (typeof item.id === "string") {
+        router.push(`/note/${encodeURIComponent(item.id)}`);
       }
-      const byPath = await repository.getNoteByPath(item.file_path);
-      if (byPath) {
-        router.push(`/note/${encodeURIComponent(byPath.local_id)}`);
-        return;
-      }
-    }
-    if (item.note_id != null) {
-      router.push(`/note/${item.note_id}`);
-    } else if (typeof item.id === "string") {
-      router.push(`/note/${encodeURIComponent(item.id)}`);
+    } catch (err) {
+      console.error("Failed to open search result:", err);
     }
   };
 
@@ -353,8 +362,17 @@ export default function SearchScreen() {
                   <Pressable
                     onPress={() => {
                       if (!repository) return;
-                      void repository.clearRecentSearches().then(() => setRecentSearches([]));
+                      void repository
+                        .clearRecentSearches()
+                        .then(() => setRecentSearches([]))
+                        .catch((err) => {
+                          Alert.alert(
+                            "Could not clear history",
+                            err instanceof Error ? err.message : "Failed to clear recent searches"
+                          );
+                        });
                     }}
+                    hitSlop={8}
                   >
                     <Text className="text-xs font-medium text-secondary">Clear</Text>
                   </Pressable>
@@ -396,7 +414,14 @@ export default function SearchScreen() {
                   <TaskRow
                     key={task.local_id}
                     task={task}
-                    onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                    onToggle={(t) => {
+                      void toggleTaskComplete(t.local_id).catch((err) => {
+                        Alert.alert(
+                          "Could not update task",
+                          err instanceof Error ? err.message : "Failed to update task"
+                        );
+                      });
+                    }}
                     onPress={(t) => {
                       if (debouncedQuery) void recordSearchTerm(debouncedQuery);
                       router.push(`/task/${encodeURIComponent(t.local_id)}`);

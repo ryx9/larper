@@ -59,12 +59,14 @@ async def create_api_token(name: str = "Android Companion") -> dict[str, Any]:
     }
 
 
-async def list_api_tokens() -> list[dict[str, Any]]:
+async def list_api_tokens(*, include_revoked: bool = False) -> list[dict[str, Any]]:
+    where_clause = "" if include_revoked else "WHERE revoked_at IS NULL"
     async with get_connection() as conn:
         cursor = await conn.execute(
-            """
+            f"""
             SELECT id, name, token_prefix, created_at, last_used_at, revoked_at
             FROM api_tokens
+            {where_clause}
             ORDER BY id DESC
             """
         )

@@ -53,22 +53,39 @@ export default function TaskDetailScreen() {
     if (!ready || !repository || !id) return;
     let active = true;
     void (async () => {
-      const found = await repository.getTaskById(decodeURIComponent(id));
-      if (!active) return;
-      setTask(found);
-      if (found) {
-        setTitle(found.title);
-        setPriority(found.priority);
-        setDueDate(found.due_date ?? "");
-        setTagsText(found.tags.join(", "));
-        setRecurrence(found.recurrence);
+      try {
+        const found = await repository.getTaskById(decodeURIComponent(id));
+        if (!active) return;
+        setTask(found);
+        if (found) {
+          setTitle(found.title);
+          setPriority(found.priority);
+          setDueDate(found.due_date ?? "");
+          setTagsText(found.tags.join(", "));
+          setRecurrence(found.recurrence);
+        }
+      } catch (err) {
+        console.error("Failed to load task:", err);
+      } finally {
+        if (active) setLoading(false);
       }
-      setLoading(false);
     })();
     return () => {
       active = false;
     };
   }, [ready, repository, id, dataVersion]);
+
+  const handleToggleComplete = async () => {
+    if (!task) return;
+    try {
+      await toggleTaskComplete(task.local_id);
+    } catch (err) {
+      Alert.alert(
+        "Could not update task",
+        err instanceof Error ? err.message : "Failed to toggle task status"
+      );
+    }
+  };
 
   const handleSave = async () => {
     if (!task || !title.trim()) return;
@@ -86,6 +103,11 @@ export default function TaskDetailScreen() {
         recurrence,
       });
       router.back();
+    } catch (err) {
+      Alert.alert(
+        "Could not save task",
+        err instanceof Error ? err.message : "Failed to save task changes"
+      );
     } finally {
       setSaving(false);
     }
@@ -100,8 +122,15 @@ export default function TaskDetailScreen() {
         style: "destructive",
         onPress: () => {
           void (async () => {
-            await deleteTask(task.local_id);
-            router.back();
+            try {
+              await deleteTask(task.local_id);
+              router.back();
+            } catch (err) {
+              Alert.alert(
+                "Could not delete task",
+                err instanceof Error ? err.message : "Failed to delete task"
+              );
+            }
           })();
         },
       },
@@ -135,6 +164,7 @@ export default function TaskDetailScreen() {
           headerRight: () => (
             <Pressable
               onPress={handleDelete}
+              hitSlop={8}
               className="rounded-xl border border-border bg-surface p-1.5"
             >
               <Trash2 size={16} color={palette.danger} />
@@ -164,7 +194,7 @@ export default function TaskDetailScreen() {
           variant={task.is_done ? "secondary" : "sage"}
           size="md"
           icon={<Check size={16} color={task.is_done ? palette.ink : "#FFFFFF"} />}
-          onPress={() => void toggleTaskComplete(task.local_id)}
+          onPress={() => void handleToggleComplete()}
         />
 
         <Card className="gap-3.5">
@@ -172,7 +202,7 @@ export default function TaskDetailScreen() {
 
           <View className="gap-1.5">
             <Text variant="label">Priority</Text>
-            <View className="flex-row gap-2">
+            <View className="flex-row flex-wrap gap-2">
               {(
                 [
                   { label: "None", value: null },
@@ -226,7 +256,7 @@ export default function TaskDetailScreen() {
 
           <View className="gap-1.5">
             <Text variant="label">Recurrence</Text>
-            <View className="flex-row gap-2">
+            <View className="flex-row flex-wrap gap-2">
               {[null, "daily", "weekly", "monthly"].map((rec) => (
                 <Chip
                   key={rec ?? "none"}
@@ -267,6 +297,14 @@ export default function TaskDetailScreen() {
             </View>
           </Pressable>
         ) : null}
+
+        <Button
+          label="Delete Task"
+          variant="danger"
+          size="md"
+          icon={<Trash2 size={15} color="#FFFFFF" />}
+          onPress={handleDelete}
+        />
       </ScrollView>
     </KeyboardAvoidingView>
   );

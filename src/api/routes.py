@@ -76,8 +76,10 @@ async def health() -> HealthResponse:
     response_model=list[ApiTokenSummary],
     dependencies=[Depends(require_api_auth)],
 )
-async def list_tokens() -> list[dict]:
-    return await auth_service.list_api_tokens()
+async def list_tokens(
+    include_revoked: bool = Query(default=False),
+) -> list[dict]:
+    return await auth_service.list_api_tokens(include_revoked=include_revoked)
 
 
 @router.post(

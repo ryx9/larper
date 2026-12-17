@@ -368,13 +368,16 @@ def test_device_token_lifecycle_and_qr_pairing(api_client):
     assert api_client.get("/api/notes", headers=headers).status_code == 401
 
     # Second token still works
-    assert (
-        api_client.get(
-            "/api/notes",
-            headers={"Authorization": f"Bearer {second_data['token']}"},
-        ).status_code
-        == 200
-    )
+    second_headers = {"Authorization": f"Bearer {second_data['token']}"}
+    assert api_client.get("/api/notes", headers=second_headers).status_code == 200
+
+    # Active-only default hides revoked tokens so mobile settings cannot try to revoke them again
+    active_tokens = api_client.get("/api/tokens", headers=second_headers).json()
+    assert [t["id"] for t in active_tokens] == [second_data["id"]]
+    all_tokens = api_client.get(
+        "/api/tokens?include_revoked=true", headers=second_headers
+    ).json()
+    assert len(all_tokens) == 2
 
 
 def test_workspace_reconciliation_pagination_and_sync_status(api_client, tmp_path):

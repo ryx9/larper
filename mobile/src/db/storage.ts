@@ -16,17 +16,6 @@ export interface DatabaseAdapter {
   withTransactionAsync<T>(fn: (tx: DatabaseAdapter) => Promise<T>): Promise<T>;
 }
 
-type RawSqliteLike = Pick<
-  SQLiteDatabase,
-  "execAsync" | "runAsync" | "getFirstAsync" | "getAllAsync"
->;
-
-type ExclusiveTransactionCapable = {
-  withExclusiveTransactionAsync?: (
-    task: (txn: RawSqliteLike) => Promise<void>
-  ) => Promise<void>;
-};
-
 class UnqueuedExpoSqliteAdapter implements DatabaseAdapter {
   constructor(
     private readonly db: Pick<
@@ -92,17 +81,13 @@ export class ExpoSqliteAdapter implements DatabaseAdapter {
   async withTransactionAsync<T>(fn: (tx: DatabaseAdapter) => Promise<T>): Promise<T> {
     return this.enqueueOp(async () => {
       let result!: T;
-      const exclusive = (this.db as unknown as ExclusiveTransactionCapable)
-        .withExclusiveTransactionAsync;
-      if (typeof exclusive === "function") {
-        await exclusive.call(this.db, async (txn) => {
-          result = await fn(new UnqueuedExpoSqliteAdapter(txn));
-        });
-      } else {
-        await this.db.withTransactionAsync(async () => {
-          result = await fn(this.inner);
-        });
-      }
+      // All operations on this adapter are already serialized through opQueue, so running
+      // on the primary connection guarantees exclusive execution while keeping PRAGMA
+      // busy_timeout=5000 and foreign_keys=ON active (unlike withExclusiveTransactionAsync,
+      // which opens a brand-new connection with default 0ms busy_timeout on every write).
+      await this.db.withTransactionAsync(async () => {
+        result = await fn(this.inner);
+      });
       return result;
     });
   }

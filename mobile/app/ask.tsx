@@ -94,22 +94,28 @@ export default function AskScreen() {
   };
 
   const openSource = async (src: AskSource) => {
-    if (repository) {
-      if (src.note_id != null) {
-        const local = await repository.getNoteById(src.note_id);
-        if (local) {
-          router.push(`/note/${encodeURIComponent(local.local_id)}`);
+    try {
+      if (repository) {
+        if (src.note_id != null) {
+          const local = await repository.getNoteById(src.note_id);
+          if (local) {
+            router.push(`/note/${encodeURIComponent(local.local_id)}`);
+            return;
+          }
+        }
+        const byPath = await repository.getNoteByPath(src.file_path);
+        if (byPath) {
+          router.push(`/note/${encodeURIComponent(byPath.local_id)}`);
           return;
         }
       }
-      const byPath = await repository.getNoteByPath(src.file_path);
-      if (byPath) {
-        router.push(`/note/${encodeURIComponent(byPath.local_id)}`);
-        return;
+      if (src.note_id != null) {
+        router.push(`/note/${src.note_id}`);
       }
-    }
-    if (src.note_id != null) {
-      router.push(`/note/${src.note_id}`);
+    } catch (err) {
+      setOfflineError(
+        err instanceof Error ? err.message : "Could not open source note"
+      );
     }
   };
 

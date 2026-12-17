@@ -11,6 +11,7 @@ import {
 } from "lucide-react-native";
 import React, { useEffect, useState } from "react";
 import {
+  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -36,6 +37,7 @@ export default function DashboardScreen() {
   const router = useRouter();
   const {
     ready,
+    initError,
     repository,
     dataVersion,
     isConfigured,
@@ -89,6 +91,17 @@ export default function DashboardScreen() {
     ...activeTasks.filter((t) => !t.is_overdue),
   ].slice(0, 4);
 
+  const handleToggleTask = async (taskId: string) => {
+    try {
+      await toggleTaskComplete(taskId);
+    } catch (err) {
+      Alert.alert(
+        "Could not update task",
+        err instanceof Error ? err.message : "Failed to update task"
+      );
+    }
+  };
+
   const handleQuickCapture = async () => {
     const trimmedTitle = captureTitle.trim();
     const trimmedBody = captureBody.trim();
@@ -114,6 +127,11 @@ export default function DashboardScreen() {
       setCaptureTitle("");
       setCaptureBody("");
       setTimeout(() => setCaptureFeedback(null), 3000);
+    } catch (err) {
+      Alert.alert(
+        "Could not save",
+        err instanceof Error ? err.message : "Failed to write to local database"
+      );
     } finally {
       setSavingCapture(false);
     }
@@ -124,6 +142,7 @@ export default function DashboardScreen() {
       <ScrollView
         className="flex-1"
         contentContainerClassName="gap-4 px-4 pb-10 pt-2"
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={isSyncing}
@@ -160,6 +179,15 @@ export default function DashboardScreen() {
             </Pressable>
           </View>
         </View>
+
+        {initError ? (
+          <Card className="border-danger/50 bg-danger-soft/40 gap-1">
+            <Text variant="h3" className="text-danger">
+              Local Database Error
+            </Text>
+            <Text variant="caption">{initError}</Text>
+          </Card>
+        ) : null}
 
         {/* First-time QR Pairing Onboarding */}
         {!isConfigured ? (
@@ -252,7 +280,7 @@ export default function DashboardScreen() {
                 <TaskRow
                   key={task.local_id}
                   task={task}
-                  onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                  onToggle={(t) => void handleToggleTask(t.local_id)}
                   onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
                 />
               ))}

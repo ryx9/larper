@@ -2,6 +2,7 @@ import { useRouter } from "expo-router";
 import { CheckCircle2, ChevronDown, ChevronRight, Plus, Search as SearchIcon } from "lucide-react-native";
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -95,11 +96,23 @@ export default function TasksScreen() {
   const activeTasks = filteredTasks.filter((t) => !t.is_done && !t.is_overdue);
   const completedTasks = filteredTasks.filter((t) => t.is_done);
 
+  const handleToggleTask = async (taskId: string) => {
+    try {
+      await toggleTaskComplete(taskId);
+    } catch (err) {
+      Alert.alert(
+        "Could not update task",
+        err instanceof Error ? err.message : "Failed to update task"
+      );
+    }
+  };
+
   return (
     <SafeAreaView className="flex-1 bg-canvas" edges={["top"]}>
       <ScrollView
         className="flex-1"
         contentContainerClassName="gap-3.5 px-4 pb-10 pt-2"
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={isSyncing}
@@ -207,7 +220,7 @@ export default function TasksScreen() {
               <TaskRow
                 key={task.local_id}
                 task={task}
-                onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                onToggle={(t) => void handleToggleTask(t.local_id)}
                 onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
               />
             ))}
@@ -266,7 +279,7 @@ export default function TasksScreen() {
               <TaskRow
                 key={task.local_id}
                 task={task}
-                onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                onToggle={(t) => void handleToggleTask(t.local_id)}
                 onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
               />
             ))
@@ -300,7 +313,7 @@ export default function TasksScreen() {
                 <TaskRow
                   key={task.local_id}
                   task={task}
-                  onToggle={(t) => void toggleTaskComplete(t.local_id)}
+                  onToggle={(t) => void handleToggleTask(t.local_id)}
                   onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
                 />
               ))

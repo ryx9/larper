@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { CheckSquare, FileText } from "lucide-react-native";
 import React, { useEffect, useState } from "react";
 import {
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -93,6 +94,11 @@ export default function CaptureScreen() {
         setFeedback("Task added locally & queued for sync");
         setTimeout(() => setFeedback(null), 3000);
       }
+    } catch (err) {
+      Alert.alert(
+        "Could not save",
+        err instanceof Error ? err.message : "Failed to save locally"
+      );
     } finally {
       setSaving(false);
     }
@@ -292,6 +298,8 @@ export default function CaptureScreen() {
                   ))}
                 </View>
               </View>
+
+              {feedback ? <Badge label={feedback} variant="sage" /> : null}
 
               <Button
                 label="Create Task Locally & Sync"

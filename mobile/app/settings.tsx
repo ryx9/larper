@@ -1,5 +1,6 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Clipboard from "expo-clipboard";
+import Constants from "expo-constants";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChevronDown,
@@ -19,7 +20,7 @@ import {
   Trash2,
   X,
 } from "lucide-react-native";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
 
 import { isTailscaleHttpsUrl } from "@/api/credentials";
@@ -40,6 +41,8 @@ export default function SettingsScreen() {
   const {
     client,
     settings,
+    initError,
+    cachedCounts,
     isServerReachable,
     isSyncing,
     syncStage,
@@ -57,6 +60,8 @@ export default function SettingsScreen() {
     triggerSync,
   } = useApp();
 
+  const appVersion = Constants.expoConfig?.version ?? "1.0.7";
+
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
   const [apiToken, setApiToken] = useState(settings.apiToken);
   const [probeMessage, setProbeMessage] = useState<string | null>(null);
@@ -69,12 +74,19 @@ export default function SettingsScreen() {
   const [torchOn, setTorchOn] = useState(false);
   const scanLockRef = useRef(false);
   const autoScanTriggeredRef = useRef(false);
+  const tokensInFlightRef = useRef(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
 
   const [tokens, setTokens] = useState<ApiTokenSummary[]>([]);
   const [loadingTokens, setLoadingTokens] = useState(false);
   const [newDeviceName, setNewDeviceName] = useState("");
   const [mintedToken, setMintedToken] = useState<ApiTokenCreateResponse | null>(null);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+
+  const activeTokens = useMemo(
+    () => tokens.filter((t) => t.is_active && !t.revoked_at),
+    [tokens]
+  );
 
   useEffect(() => {
     setServerUrl(settings.serverUrl);
@@ -86,6 +98,8 @@ export default function SettingsScreen() {
       setTokens([]);
       return;
     }
+    if (tokensInFlightRef.current) return;
+    tokensInFlightRef.current = true;
     setLoadingTokens(true);
     try {
       const list = await client.listTokens();
@@ -93,6 +107,7 @@ export default function SettingsScreen() {
     } catch {
       // Older server or unauthenticated
     } finally {
+      tokensInFlightRef.current = false;
       setLoadingTokens(false);
     }
   }, [client, isServerReachable]);
@@ -102,20 +117,27 @@ export default function SettingsScreen() {
   }, [loadTokens]);
 
   const handleOpenScanner = useCallback(async () => {
-    if (!cameraPermission?.granted) {
-      const granted = await requestCameraPermission();
-      if (!granted.granted) {
-        Alert.alert(
-          "Camera Permission Required",
-          "Allow camera access to scan the QR code printed by `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair`."
-        );
-        return;
+    try {
+      if (!cameraPermission?.granted) {
+        const granted = await requestCameraPermission();
+        if (!granted.granted) {
+          Alert.alert(
+            "Camera Permission Required",
+            "Allow camera access to scan the QR code printed by `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair`."
+          );
+          return;
+        }
       }
+      scanLockRef.current = false;
+      setScannerHint(null);
+      setTorchOn(false);
+      setScannerOpen(true);
+    } catch (err) {
+      Alert.alert(
+        "Camera Unavailable",
+        err instanceof Error ? err.message : "Could not open camera scanner"
+      );
     }
-    scanLockRef.current = false;
-    setScannerHint(null);
-    setTorchOn(false);
-    setScannerOpen(true);
   }, [cameraPermission?.granted, requestCameraPermission]);
 
   useEffect(() => {
@@ -126,20 +148,28 @@ export default function SettingsScreen() {
   }, [handleOpenScanner, scan]);
 
   const handlePastePairing = async () => {
-    const text = (await Clipboard.getStringAsync()).trim();
-    if (!text) {
-      Alert.alert("Clipboard Empty", "Copy the `larper://pair?...` URI from your laptop terminal first.");
-      return;
-    }
-    setScannerOpen(false);
     setTesting(true);
     try {
+      const text = (await Clipboard.getStringAsync()).trim();
+      if (!text) {
+        Alert.alert(
+          "Clipboard Empty",
+          "Copy the `larper://pair?...` URI from your laptop terminal first."
+        );
+        return;
+      }
+      setScannerOpen(false);
       const result = await applyPairingPayload(text);
       setProbeOk(result.ok);
       setProbeMessage(result.message);
       if (result.ok) {
         void loadTokens();
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to paste pairing URI";
+      setProbeOk(false);
+      setProbeMessage(msg);
+      Alert.alert("Pairing Failed", msg);
     } finally {
       setTesting(false);
     }
@@ -169,6 +199,11 @@ export default function SettingsScreen() {
       if (result.ok) {
         void loadTokens();
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to apply QR pairing";
+      setProbeOk(false);
+      setProbeMessage(msg);
+      Alert.alert("Pairing Failed", msg);
     } finally {
       setTesting(false);
     }
@@ -216,6 +251,10 @@ export default function SettingsScreen() {
         setProbeOk(true);
         setProbeMessage(`${res.message} — tap Save & Sync to download notes`);
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Connection test failed";
+      setProbeOk(false);
+      setProbeMessage(msg);
     } finally {
       setTesting(false);
     }
@@ -228,8 +267,37 @@ export default function SettingsScreen() {
       setProbeOk(result.ok);
       setProbeMessage(result.message);
       if (result.ok) void loadTokens();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to save connection settings";
+      setProbeOk(false);
+      setProbeMessage(msg);
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setSyncMessage(null);
+    try {
+      const res = await triggerSync({
+        ignoreBackoff: true,
+        pullRemote: true,
+        forcePull: true,
+      });
+      if (!res) {
+        setSyncMessage("Sync engine is still initializing.");
+      } else if (res.error) {
+        setSyncMessage(`Sync failed: ${res.error}`);
+      } else if (res.skippedReason) {
+        setSyncMessage(`Sync skipped (${res.skippedReason})`);
+      } else {
+        setSyncMessage(
+          `Synced ${res.pulledNotes} notes & ${res.pulledTasks} tasks` +
+            (res.pushed > 0 ? ` • pushed ${res.pushed}` : "")
+        );
+      }
+    } catch (err) {
+      setSyncMessage(err instanceof Error ? err.message : "Sync failed");
     }
   };
 
@@ -251,9 +319,13 @@ export default function SettingsScreen() {
 
   const handleRevokeToken = (tok: ApiTokenSummary) => {
     if (!client) return;
+    const isCurrentDevice =
+      Boolean(settings.apiToken) && settings.apiToken.startsWith(tok.token_prefix);
     Alert.alert(
       "Revoke Device Token",
-      `Revoke "${tok.name}" (${tok.token_prefix}…)? That device will lose API access until re-paired.`,
+      isCurrentDevice
+        ? `This is the token currently used by this phone ("${tok.name}", ${tok.token_prefix}…). Revoking it will disconnect this phone until you re-pair.`
+        : `Revoke "${tok.name}" (${tok.token_prefix}…)? That device will lose API access until re-paired.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -261,8 +333,16 @@ export default function SettingsScreen() {
           style: "destructive",
           onPress: () => {
             void (async () => {
-              await client.revokeToken(tok.id);
-              void loadTokens();
+              try {
+                await client.revokeToken(tok.id);
+                setTokens((prev) => prev.filter((item) => item.id !== tok.id));
+                void loadTokens();
+              } catch (err) {
+                Alert.alert(
+                  "Could not revoke token",
+                  err instanceof Error ? err.message : "Failed to revoke token"
+                );
+              }
             })();
           },
         },
@@ -271,8 +351,15 @@ export default function SettingsScreen() {
   };
 
   const handleCopy = async (text: string, label: string) => {
-    await Clipboard.setStringAsync(text);
-    Alert.alert("Copied", `${label} copied to clipboard.`);
+    try {
+      await Clipboard.setStringAsync(text);
+      Alert.alert("Copied", `${label} copied to clipboard.`);
+    } catch (err) {
+      Alert.alert(
+        "Copy Failed",
+        err instanceof Error ? err.message : "Could not copy to clipboard"
+      );
+    }
   };
 
   return (
@@ -281,6 +368,15 @@ export default function SettingsScreen() {
       contentContainerClassName="gap-4 px-4 pb-12 pt-3"
       keyboardShouldPersistTaps="handled"
     >
+      {initError ? (
+        <Card className="gap-1 border-danger/50 bg-danger-soft/40">
+          <Text variant="h3" className="text-danger">
+            Local Database Error
+          </Text>
+          <Text variant="caption">{initError}</Text>
+        </Card>
+      ) : null}
+
       {/* Tailscale Connection + QR Pairing */}
       <Card className="gap-3.5">
         <CardHeader className="mb-0">
@@ -436,7 +532,7 @@ export default function SettingsScreen() {
               <Text variant="h2">Paired Devices</Text>
             </View>
             <Badge
-              label={loadingTokens ? "Loading..." : `${tokens.length} keys`}
+              label={loadingTokens ? "Loading..." : `${activeTokens.length} active`}
               variant="default"
             />
           </CardHeader>
@@ -489,37 +585,48 @@ export default function SettingsScreen() {
             </View>
           ) : null}
 
-          {tokens.length === 0 ? (
+          {activeTokens.length === 0 ? (
             <Text variant="caption">
-              No device tokens listed yet. Run `python api_server.py --pair` or tap Mint.
+              No active device tokens listed yet. Run `python api_server.py --pair` or tap Mint.
             </Text>
           ) : (
             <View className="gap-2">
-              {tokens.map((tok) => (
-                <View
-                  key={tok.id}
-                  className="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3 py-2.5"
-                >
-                  <View className="flex-1 flex-row items-center gap-2.5">
-                    <Smartphone size={16} color={palette.sage} />
-                    <View className="flex-1">
-                      <Text className="text-sm font-semibold text-ink">{tok.name}</Text>
-                      <Text variant="caption">
-                        {tok.token_prefix}… •{" "}
-                        {tok.last_used_at
-                          ? `Used ${formatRelativeTime(tok.last_used_at)}`
-                          : "Never used"}
-                      </Text>
-                    </View>
-                  </View>
-                  <Pressable
-                    onPress={() => handleRevokeToken(tok)}
-                    className="rounded-lg p-1.5 active:opacity-70"
+              {activeTokens.map((tok) => {
+                const isCurrentDevice =
+                  Boolean(settings.apiToken) &&
+                  settings.apiToken.startsWith(tok.token_prefix);
+                return (
+                  <View
+                    key={tok.id}
+                    className="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3 py-2.5"
                   >
-                    <Trash2 size={15} color={palette.danger} />
-                  </Pressable>
-                </View>
-              ))}
+                    <View className="flex-1 flex-row items-center gap-2.5">
+                      <Smartphone size={16} color={palette.sage} />
+                      <View className="flex-1">
+                        <View className="flex-row flex-wrap items-center gap-1.5">
+                          <Text className="text-sm font-semibold text-ink">{tok.name}</Text>
+                          {isCurrentDevice ? (
+                            <Badge label="This device" variant="sage" />
+                          ) : null}
+                        </View>
+                        <Text variant="caption">
+                          {tok.token_prefix}… •{" "}
+                          {tok.last_used_at
+                            ? `Used ${formatRelativeTime(tok.last_used_at)}`
+                            : "Never used"}
+                        </Text>
+                      </View>
+                    </View>
+                    <Pressable
+                      onPress={() => handleRevokeToken(tok)}
+                      hitSlop={8}
+                      className="rounded-lg p-1.5 active:opacity-70"
+                    >
+                      <Trash2 size={15} color={palette.danger} />
+                    </Pressable>
+                  </View>
+                );
+              })}
             </View>
           )}
         </Card>
@@ -527,12 +634,12 @@ export default function SettingsScreen() {
 
       {/* Appearance */}
       <Card className="gap-3">
-        <View className="flex-row items-center justify-between">
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
           <View className="flex-row items-center gap-2">
             <SunMoon size={18} color={palette.sage} />
             <Text variant="h2">Appearance</Text>
           </View>
-          <View className="flex-row gap-2">
+          <View className="flex-row flex-wrap gap-2">
             <Chip
               label="Dark Charcoal"
               selected={themeMode === "dark"}
@@ -577,6 +684,9 @@ export default function SettingsScreen() {
             Last successful sync: {formatRelativeTime(lastSyncAt)}
           </Text>
           <Text variant="caption">
+            Cached locally: {cachedCounts.notes} notes • {cachedCounts.tasks} tasks
+          </Text>
+          <Text variant="caption">
             Auto-sync checks laptop changes every 15s while open and runs in Android
             background (~15m) over Tailscale.
           </Text>
@@ -584,6 +694,13 @@ export default function SettingsScreen() {
             <Text variant="caption" className="text-sage">
               Status: {syncStage}
             </Text>
+          ) : null}
+          {syncMessage ? (
+            <Badge
+              label={syncMessage}
+              variant={syncMessage.startsWith("Synced") ? "sage" : "amber"}
+              className="mt-1 self-stretch"
+            />
           ) : null}
           {lastSyncError ? (
             <Text variant="caption" className="text-danger">
@@ -597,7 +714,7 @@ export default function SettingsScreen() {
           variant="sage"
           size="md"
           loading={isSyncing}
-          onPress={() => void triggerSync({ ignoreBackoff: true, pullRemote: true, forcePull: true })}
+          onPress={() => void handleSyncNow()}
         />
 
         {outbox.length > 0 ? (
@@ -640,6 +757,10 @@ export default function SettingsScreen() {
           </Text>
         )}
       </Card>
+
+      <Text variant="caption" className="text-center">
+        LARPer Companion v{appVersion}
+      </Text>
 
       {/* QR Code Scanner Modal */}
       <Modal

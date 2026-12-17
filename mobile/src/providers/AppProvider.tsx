@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Network from "expo-network";
-import { useColorScheme } from "nativewind";
+import { colorScheme } from "nativewind";
 import React, {
   createContext,
   useCallback,
@@ -51,6 +51,8 @@ import type {
 
 interface AppContextValue {
   ready: boolean;
+  initError: string | null;
+  cachedCounts: { notes: number; tasks: number };
   repository: LarperRepository | null;
   client: LarperApiClient | null;
   settings: ConnectionSettings;
@@ -148,12 +150,21 @@ const queryClient = new QueryClient({
   },
 });
 
-export function AppProvider({ children }: { children: React.ReactNode }) {
-  const { setColorScheme } = useColorScheme();
-  const setColorSchemeRef = useRef(setColorScheme);
-  setColorSchemeRef.current = setColorScheme;
+function applyNativeWindColorScheme(mode: ThemeMode): void {
+  try {
+    colorScheme.set(mode);
+  } catch {
+    // Fallback gracefully if NativeWind darkMode flag is not initialized yet
+  }
+}
 
+export function AppProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [cachedCounts, setCachedCounts] = useState<{ notes: number; tasks: number }>({
+    notes: 0,
+    tasks: 0,
+  });
   const [repository, setRepository] = useState<LarperRepository | null>(null);
   const [settings, setSettings] = useState<ConnectionSettings>({
     serverUrl: "",
@@ -176,6 +187,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [widgetConfigs, setWidgetConfigs] = useState<AllWidgetConfigs>(
     DEFAULT_WIDGET_CONFIGS
   );
+  const widgetConfigsRef = useRef(widgetConfigs);
+  widgetConfigsRef.current = widgetConfigs;
+
   const [widgetSnapshot, setWidgetSnapshot] = useState<WidgetSyncSnapshot | null>(
     null
   );
@@ -204,24 +218,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshLocalState = useCallback(async () => {
     const repo = repoRef.current;
     if (!repo) return;
-    const [ops, confs, meta] = await Promise.all([
-      repo.listOutboxOperations(),
-      repo.listConflicts(),
-      repo.getAllSyncMetadata(),
-    ]);
-    setOutbox(ops);
-    setConflicts(confs);
-    setLastSyncAt(meta.last_sync_at || null);
-    setLastSyncError(meta.last_sync_error || null);
-    setDataVersion((v) => v + 1);
+    try {
+      const [ops, confs, meta, counts] = await Promise.all([
+        repo.listOutboxOperations(),
+        repo.listConflicts(),
+        repo.getAllSyncMetadata(),
+        repo.countCachedEntities(),
+      ]);
+      setOutbox(ops);
+      setConflicts(confs);
+      setLastSyncAt(meta.last_sync_at || null);
+      setLastSyncError(meta.last_sync_error || null);
+      setCachedCounts(counts);
+      setDataVersion((v) => v + 1);
+    } catch (err) {
+      console.error("Failed to refresh local state:", err);
+    }
   }, []);
 
   const refreshSyncStatusOnly = useCallback(async () => {
     const repo = repoRef.current;
     if (!repo) return;
-    const meta = await repo.getAllSyncMetadata();
-    setLastSyncAt(meta.last_sync_at || null);
-    setLastSyncError(meta.last_sync_error || null);
+    try {
+      const [meta, counts] = await Promise.all([
+        repo.getAllSyncMetadata(),
+        repo.countCachedEntities(),
+      ]);
+      setLastSyncAt(meta.last_sync_at || null);
+      setLastSyncError(meta.last_sync_error || null);
+      setCachedCounts(counts);
+    } catch (err) {
+      console.error("Failed to refresh sync status:", err);
+    }
   }, []);
 
   const syncEngine = useMemo(() => {
@@ -362,14 +390,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setRepository(repo);
         setSettings(loadedSettings);
         setThemeModeState(loadedTheme);
-        setColorSchemeRef.current(loadedTheme);
+        applyNativeWindColorScheme(loadedTheme);
         setSystemDynamicPalette(sysPal);
 
-        const [ops, confs, meta, loadedWidgetConfigs] = await Promise.all([
+        const [ops, confs, meta, loadedWidgetConfigs, counts] = await Promise.all([
           repo.listOutboxOperations(),
           repo.listConflicts(),
           repo.getAllSyncMetadata(),
           loadWidgetConfigs(repo),
+          repo.countCachedEntities(),
         ]);
         if (!mounted) return;
         setOutbox(ops);
@@ -377,11 +406,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLastSyncAt(meta.last_sync_at || null);
         setLastSyncError(meta.last_sync_error || null);
         setWidgetConfigs(loadedWidgetConfigs);
+        setCachedCounts(counts);
+        setInitError(null);
 
         await processNativeWidgetToggles();
         void registerBackgroundSyncAsync();
       } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to initialize local database";
         console.error("Failed to initialize AppProvider:", err);
+        if (mounted) {
+          setInitError(msg);
+        }
       } finally {
         if (mounted) {
           didInitRef.current = true;
@@ -392,8 +427,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-    // Intentionally run once on mount; setColorScheme is accessed via ref because
-    // NativeWind returns a new function identity on every render.
+    // Intentionally run once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -503,7 +537,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setThemeMode = useCallback(async (mode: ThemeMode) => {
     setThemeModeState(mode);
-    setColorSchemeRef.current(mode);
+    applyNativeWindColorScheme(mode);
     await saveThemePreference(mode);
   }, []);
 
@@ -513,14 +547,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         | AllWidgetConfigs
         | ((prev: AllWidgetConfigs) => AllWidgetConfigs)
     ) => {
-      setWidgetConfigs((prev) => {
-        const next = typeof updater === "function" ? updater(prev) : updater;
-        const repo = repoRef.current;
-        if (repo) {
-          void saveWidgetConfigs(repo, next);
+      const next =
+        typeof updater === "function" ? updater(widgetConfigsRef.current) : updater;
+      widgetConfigsRef.current = next;
+      setWidgetConfigs(next);
+      const repo = repoRef.current;
+      if (repo) {
+        try {
+          await saveWidgetConfigs(repo, next);
+        } catch (err) {
+          console.error("Failed to save widget configs:", err);
         }
-        return next;
-      });
+      }
     },
     []
   );
@@ -775,6 +813,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<AppContextValue>(
     () => ({
       ready,
+      initError,
+      cachedCounts,
       repository,
       client,
       settings,
@@ -815,6 +855,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       ready,
+      initError,
+      cachedCounts,
       repository,
       client,
       settings,
