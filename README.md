@@ -1,283 +1,241 @@
 # LARPer
 
-Local-first note, task, and retrieval manager with markdown ingestion, hybrid search, and a terminal-native TUI.
+Local-first Markdown knowledge base, task scheduler, hybrid RAG agent, and offline-first mobile companion — driven by a fast Rust `ratatui` TUI that adapts directly to your terminal theme.
 
-> LARPer is built for fast local workflows: watch files, parse markdown into tasks/blocks/tags, store structured data in SQLite, and retrieve knowledge with combined embeddings + graph search.
-
----
-
-## 🚀 What is LARPer?
-
-LARPer is a modular pipeline for:
-
-- ingesting markdown content from a watched folder
-- extracting tasks, headings, tags, and events
-- storing notes, blocks, and task metadata into a local SQLite database
-- generating embeddings for vector retrieval
-- exposing a terminal user interface with task and note navigation
-- enabling hybrid retrieval through BM25, fuzzy search, and embedding-based ranking
-
-It is designed for personal knowledge management, task-driven journaling, and rapid local search.
+![LARPer Rust TUI — Split Workspace & Markdown Preview](docs/screenshots/tui-preview.png)
 
 ---
 
-## 🔧 Key Features
+## Highlights
 
-- **Markdown-aware ingestion**
-  - Recognizes checkbox tasks, TODO labels, explicit todo/done markers, due dates, priorities, and tags
-  - Parses headings, lists, and inline metadata into structured blocks
-
-- **Local-first storage**
-  - Uses SQLite for notes, tasks, and block metadata
-  - Keeps data locally in the configured workspace
-
-- **Hybrid retrieval stack**
-  - Embeddings via `sentence-transformers`
-  - Vector search powered by FAISS
-  - Keyword search and tag extraction
-  - Graph expansion and relational retrieval support
-
-- **Textual UI**
-  - Terminal-native interface with `textual`
-  - Task panel and notes browsing
-  - Keyboard navigation inspired by `vim`
-
-- **Task management**
-  - Stores completed tasks while hiding them from active todo lists
-  - Detects overdue tasks based on due dates
-  - Synchronizes UI refreshes after parser ingestion completes
+- **Rust `ratatui` TUI (`tui/`)**: `nvim` / `lazygit`-inspired 4-pane split layout (`[1] Notes`, `[2] Tasks`, `[3] Workspace`, `[4] Prompt`), strict terminal-native ANSI 16 palette (`Color::Reset` + named colors), and clean `$EDITOR`/`nvim` handoff via `InputGate`.
+- **Markdown-First Vault**: Watches `ACTIVE_FOLDER` (`journals/YYYY-MM-DD.md` + `pages/*.md`), parses hierarchical blocks, `[[wikilinks]]`, `#tags`, due dates, priorities, and recurrence rules into SQLite (`notes.db`) without modifying your source style.
+- **Interactive Calendar & Task Scheduler**: Full-month grid + inline modal date picker with two-way sync to Markdown files (in-place edits without duplicating task lines).
+- **Hybrid RAG & Multi-Tool Agent**: Combines FAISS embeddings (`all-MiniLM-L6-v2`), lexical keyword scoring, `#tag` matches, temporal proximity, and graph expansion (`parent/child` + `[[wikilinks]]`), powering a multi-round tool-calling assistant (`Claude`, `Gemini`, or `OpenRouter` fallback).
+- **Two-Way Todoist Sync**: Reconciles active/completed tasks and `proj:"Project Name"` assignments with stable `<!-- todoist:ID -->` Markdown markers and `Retry-After` rate-limit handling.
+- **Android Companion & Home Screen Widgets (`mobile/`)**: Offline-first Expo React Native app backed by `expo-sqlite` + idempotent outbox sync over private **Tailscale Serve** HTTPS, with QR device pairing and 3 customizable Material You Android widgets.
 
 ---
 
-## 📁 Repository Layout
+## Screenshots
 
-- `config.py` — application settings loader from `.env`
-- `main.py` — CLI entrypoint for launching the app
-- `src/ingestion/` — file watchers, parser workers, ingestion pipeline, and database adapters
-- `src/ingestion/parser/` — markdown parsing, task detection, and metadata extractors
-- `src/ingestion/db/` — SQLite models and helper functions for notes/tasks/tags
-- `src/TUI/` — textual user interface components and app state
-- `src/rag/` — retrieval-augmented generation and query tooling
-- `tests/` — unit and integration tests for parser, retrieval, and UI behavior
+### Workspace Views
 
----
+| Monthly Calendar & Day Tasks | Agentic RAG Assistant |
+| :---: | :---: |
+| ![Calendar view](docs/screenshots/tui-calendar.png) | ![Agent view](docs/screenshots/tui-agent.png) |
 
-## ⚙️ Requirements
+### Modals & Workflows
 
-- Python `>=3.13`
-- `uv` or a Python environment manager
-- supported packages installed from `pyproject.toml`
-
-Recommended dependencies are already listed in `pyproject.toml`.
+| Task Editor & Inline Schedule Picker | Vault-Wide Fuzzy + Hybrid Search |
+| :---: | :---: |
+| ![Task modal](docs/screenshots/tui-task-modal.png) | ![Search modal](docs/screenshots/tui-search.png) |
 
 ---
 
-## 🧩 Setup
+## Architecture Overview
 
-1. Clone the repository
+Plain Markdown files remain the canonical source of truth. SQLite and FAISS act as synchronized structured/vector indexes shared by the Rust TUI, Python background workers, Todoist sync loop, and FastAPI mobile server:
+
+```mermaid
+flowchart LR
+  Vault["Markdown Vault<br/>(journals/, pages/)"]
+  Watch["Watchdog + Ingestion<br/>+ Parser + FAISS"]
+  DB[("SQLite<br/>notes.db")]
+  Rust["Rust TUI<br/>(larper-tui)"]
+  Bridge["NDJSON Bridge<br/>(src/TUI/bridge.py)"]
+  API["FastAPI Server<br/>(/api/*)"]
+  Todoist["Todoist API v1"]
+  Mobile["Android Companion<br/>(Expo + expo-sqlite)"]
+
+  Vault -->|FS events| Watch
+  Watch --> DB
+  Rust <-->|read / in-place CRUD| Vault
+  Rust <-->|read| DB
+  Rust <-->|NDJSON stdio| Bridge
+  Bridge --> Watch
+  Bridge --> API
+  Watch <-->|60s + trigger| Todoist
+  API <-->|Tailscale Serve HTTPS| Mobile
+```
+
+Deep dives:
+- [System Architecture](docs/ARCHITECTURE.md)
+- [Rust TUI Manual & Keybindings](docs/TUI.md)
+- [REST API, Pairing & Sync Specification](docs/API_AND_SYNC.md)
+- [Android & Tailscale Serve Setup](docs/MOBILE_SETUP.md)
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Python** `>= 3.13` with [`uv`](https://docs.astral.sh/uv/)
+- **Rust toolchain** (`cargo` + `rustc`, `edition = 2024`) to build `larper-tui`
+- Optional: `nvim` (preferred external editor), `tailscale` (private HTTPS for Android), Node.js / Android SDK (`mobile/`)
+
+### 1. Clone & Configure `.env`
 
 ```bash
-git clone <repo-url> larper
+git clone https://github.com/Rixx457/larper.git
 cd larper
 ```
 
-2. Create environment variables in `.env`
+Create `.env` in the repository root:
 
-```env
-ACTIVE_FOLDER=/absolute/path/to/your/project
+```dotenv
+ACTIVE_FOLDER=/absolute/path/to/your/notes
 DB_PATH=notes.db
 VECTOR_DB_PATH=faiss_index.bin
-OPENROUTER_API_KEY=your_openrouter_key
-OPENROUTER_MODEL=openai/gpt-4.1-mini
 EMBEDDING_MODEL=all-MiniLM-L6-v2
-HF_DIR=/absolute/path/to/model/cache/
+HF_DIR=.cache/huggingface
 
-# Optional two-way Todoist task synchronization
-TODOIST_ENABLED=false
-TODOIST_API_KEY=your_todoist_api_token
-
-# Optional Gemini fallback settings
+# LLM provider (checked in priority order: Anthropic -> Gemini -> OpenRouter)
+ANTHROPIC_API_KEY=
 GEMINI_API_KEY=
-GEMINI_MODEL=gpt-4o-mini
-GEMINI_API_BASE=
+GEMINI_MODEL=gemini-2.0-flash
+OPENROUTER_API_KEY=
+OPENROUTER_MODEL=
+
+# Optional two-way Todoist sync
+TODOIST_ENABLED=false
+TODOIST_API_KEY=
+TODOIST_SYNC_INTERVAL_SECONDS=60
 
 # Search / RAG toggles
 ENABLE_BM25=true
 ENABLE_FZF=true
 ENABLE_GRAPH_EXPANSION=true
 RAG_DEFAULT_K=6
+
+# Companion FastAPI server (for Android app over Tailscale Serve)
+API_ENABLED=true
+API_HOST=127.0.0.1
+API_PORT=8765
+LARPER_API_TOKEN=
 ```
 
-3. Install dependencies
+### 2. Install Python Dependencies & Build Rust TUI
 
 ```bash
-uv install
+uv sync
+cargo build --release --manifest-path tui/Cargo.toml
 ```
 
-If you prefer `pip`:
+### 3. Run LARPer
 
 ```bash
-python -m pip install -e .
+# Default: Rust TUI + Python NDJSON backend (watchdog, FAISS, Todoist, FastAPI)
+uv run python main.py
+
+# Pure-Rust offline mode (zero Python processes; SQLite + Markdown CRUD only)
+./tui/target/release/larper-tui --no-backend
+
+# Run Rust TUI without the embedded FastAPI companion server
+uv run python main.py --no-api
+
+# Legacy Python Textual UI
+uv run python main.py --textual
 ```
 
 ---
 
-## ▶️ Running the App
+## TUI Quick Reference
 
-Use the entrypoint defined in `main.py` or run the TUI directly:
+Press `?` anywhere inside `larper-tui` for the built-in cheat sheet. Common bindings in `NORMAL` mode:
 
-```bash
-uv run python main.py
+| Key | Action |
+| :--- | :--- |
+| `1` / `2` / `3` / `4` | Focus Notes / Tasks / Workspace / Prompt |
+| `Tab` / `Shift+Tab` | Cycle panes |
+| `v` / `P` / `A` / `C` / `#` | Cycle Workspace or jump to Preview / Agent / Calendar / Tags |
+| `j` / `k`, `[` / `]` | Navigate items / switch scope (`Pages`, `Journals`, `All`) or task filter (`Active`, `Today`, `Overdue`, `Done`) |
+| `Enter` / `e` | Open note in `$EDITOR` (`nvim` preferred), or edit task modal in Tasks pane |
+| `a` / `x` / `c` / `d` | Add / toggle done / open task calendar scheduler / delete (with confirm) |
+| `gj` / `gp` | Open today's journal (`journals/YYYY-MM-DD.md`) / open or create page |
+| `/` / `:` / `i` | Fuzzy + hybrid search / command bar (`:cal`, `:today`, `:page`, `:add`, `:ask`, `:q`) / prompt insert |
+
+Full keybinding, command, modal, and theme details: [docs/TUI.md](docs/TUI.md).
+
+---
+
+## Markdown & Task Syntax
+
+LARPer recognizes tasks written naturally inside any `.md` file:
+
+```markdown
+- [ ] Benchmark hybrid FAISS + BM25 latency due:2026-12-17 [!] #rag #perf
+- [~] Review Tailscale Serve auth token rotation @due 2026-12-18 #mobile
+- [ ] Weekly vault consistency check every week @start 2026-12-17
+- [x] Ship Rust TUI rewrite #rust
+TODO: Follow up with [[architecture]] notes proj:"Engineering" [!!]
 ```
 
-If the app starts successfully, it will begin watching `ACTIVE_FOLDER` for markdown changes and ingest new content.
+| Feature | Supported Syntax |
+| :--- | :--- |
+| Status | `- [ ]` open, `- [x]`/`- [X]` done, `- [~]` / `- [-]` in progress/cancelled, `TODO:` / `todo:` / `done:` |
+| Due / Start Date | `due:YYYY-MM-DD[THH:MM]`, `@due YYYY-MM-DD`, `@start YYYY-MM-DD`, natural phrases (`today`, `tomorrow`, `next friday`, `in 3 days`) |
+| Priority | `[!]` / `[!!]` / `[?]` (high / medium / low) |
+| Metadata | `#tag`, `[[wikilink]]`, `proj:"Todoist Project"`, recurrence (`daily`, `weekly`, `monthly`, `every 3 days`), stable `<!-- todoist:ID -->` marker |
 
-### 📱 LARPer Mobile & FastAPI Companion (Tailscale)
+---
 
-You can also access LARPer from Android over private **Tailscale Serve** HTTPS using the Expo companion app in [`mobile/`](mobile/) and the FastAPI server (`api_server.py`):
+## Mobile Companion & REST API
+
+Run the companion API standalone or alongside the TUI, expose it privately via Tailscale Serve (never public Funnel), and scan the pairing QR code from LARPer Mobile:
 
 ```bash
-# 1. Start the laptop REST + sync server (or run `uv run python main.py --with-api`)
+# Terminal 1: expose http://127.0.0.1:8765 over tailnet HTTPS :8443 + print pairing QR
+./scripts/start_tailscale_serve.sh --device "Pixel 9"
+
+# Terminal 2: start headless API (or run `uv run python main.py --with-api`)
 uv run python api_server.py
 
-# 2. Expose privately over Tailscale Serve (HTTPS on port 8443)
-./scripts/start_tailscale_serve.sh
-
-# 3. Start the mobile app
-cd mobile && npx expo start
+# Terminal 3: run Expo Android app (use `npx expo run:android` for native home widgets)
+cd mobile && npm install --legacy-peer-deps && npx expo run:android
 ```
 
-See [docs/MOBILE_SETUP.md](docs/MOBILE_SETUP.md) for full Android and Tailscale configuration details.
+See [docs/MOBILE_SETUP.md](docs/MOBILE_SETUP.md) and [docs/API_AND_SYNC.md](docs/API_AND_SYNC.md).
 
 ---
 
-## 📝 Markdown Parsing and Task Support
+## Repository Structure
 
-LARPer parses content with a focus on task metadata and markdown structure.
-
-Supported task forms:
-
-- `- [ ] Buy milk`
-- `- [x] Done task @due 2026-01-01`
-- `TODO: Review notes`
-- `todo: Fix bug`
-- `done: Archive doc`
-
-Metadata extraction includes:
-
-- due dates (`@due YYYY-MM-DD`)
-- priorities (`[!]`, `[!!]`, `[???]`)
-- tags (`#tag`, `#work`, `#personal`)
-- recurrence patterns
-
----
-
-## 🔍 Search and Retrieval
-
-The app supports hybrid retrieval across:
-
-- local full-text / keyword search
-- tag-based lookups
-- embedding similarity search via FAISS
-- graph/parent-child expansion
-
-Search can be configured with `.env` toggles:
-
-- `ENABLE_BM25`
-- `ENABLE_FZF`
-- `ENABLE_GRAPH_EXPANSION`
+```text
+larper/
+├── main.py                 # Entrypoint (launches Rust larper-tui by default or --textual)
+├── api_server.py           # Companion FastAPI CLI + device token QR pairing
+├── config.py               # Pydantic settings loaded from env / .env
+├── tui/                    # Rust ratatui TUI crate (larper-tui)
+│   ├── src/                # app, ui, state, data, markdown, calendar, theme, protocol
+│   └── examples/           # Deterministic TestBackend screenshot renderer
+├── src/
+│   ├── TUI/                # Python NDJSON stdio bridge (bridge.py) + legacy Textual UI
+│   ├── ingestion/          # Watchdog, Markdown parser, SQLite schema/adapters, Todoist sync
+│   ├── rag/                # SentenceTransformer loader, FAISS vector DB, hybrid retrieval
+│   ├── agent/              # Multi-tool PersonalManagerAgent loop
+│   ├── api/                # FastAPI routes, schemas, SHA-256 bearer token auth
+│   └── services/           # Shared async service layer, file locks, idempotent outbox sync
+├── mobile/                 # Expo React Native Android companion + Material You widgets plugin
+├── scripts/                # Tailscale Serve helper & DB backfill scripts
+├── docs/                   # Architecture, TUI manual, API & sync spec, screenshots
+└── tests/                  # Python pytest unit & integration suite
+```
 
 ---
 
-## 🧪 Testing
-
-Run the test suite with:
+## Testing
 
 ```bash
+# Rust TUI unit, layout, protocol, theme, and concurrency tests + strict clippy
+cargo fmt --manifest-path tui/Cargo.toml --check
+cargo test --manifest-path tui/Cargo.toml
+cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings
+
+# Python parser, ingestion, RAG, Todoist sync, FastAPI & bridge tests
 uv run pytest -q
+
+# Mobile Vitest tests (offline DB, outbox sync, markdown, calendar, widgets)
+cd mobile && npm test
 ```
-
-Or target specific tests:
-
-```bash
-uv run pytest -q tests/test_parser.py tests/test_tasks.py
-```
-
----
-
-## ⌨️ Keybindings
-
-The TUI includes vim-inspired navigation:
-
-- `h`, `j`, `k`, `l` — move between panes and items
-- `gg` / `G` — jump to top/bottom
-- `gn` — focus notes panel
-- `gj` — create/open new journal entry
-- `/` — open search modal
-- `Ctrl+T` — toggle nvim mode
-- `Ctrl+I` — focus input field
-- `Esc` — return to main workspace
-- `Shift-H` / `Shift-L` — switch tabs
-- `x` — close active tab
-- `m` — minimize tab
-
----
-
-## 🛠️ Configuration Notes
-
-The `config.py` loader is powered by `pydantic-settings` and reads from `.env`.
-Todoist synchronization is disabled by default. Set `TODOIST_ENABLED=true` and
-provide `TODOIST_API_KEY` to sync tasks between Todoist and the local database.
-The worker runs at startup, after local task changes, and periodically while the
-application is running. Todoist-created tasks appear in the Todos panel; edits,
-completion changes, and deletions are reconciled in both directions.
-The default poll interval is 60 seconds and can be changed with
-`TODOIST_SYNC_INTERVAL_SECONDS`. Failed requests stay queued in SQLite and retry
-with bounded backoff; HTTP 429 responses honor `Retry-After`. Todoist-created
-tasks are written to the journal for their creation date with a stable task ID
-marker, which prevents duplicate rows when Markdown is ingested. Use
-`proj:"Project Name"` on a task to assign its Todoist project; `#ProjectName`
-remains a label, even when it matches a project name. ISO `@due` timestamps are
-preserved along with Todoist's timezone.
-
-Example config class:
-
-```python
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-class Settings(BaseSettings):
-    ACTIVE_FOLDER: str = "."
-    DB_PATH: str = "notes.db"
-    VECTOR_DB_PATH: str = "faiss_index.bin"
-    EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"
-    HF_DIR: str = ".cache/huggingface"
-    OPENROUTER_API_KEY: str = ""
-    OPENROUTER_MODEL: str = "openai/gpt-4.1-mini"
-
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
-
-settings = Settings()
-```
-
----
-
-## 📈 Why Use LARPer?
-
-LARPer is ideal when you want a self-hosted, offline-friendly knowledge and task system with:
-
-- automatic markdown ingestion
-- structured task extraction
-- fast local search
-- modern NLP retrieval without vendor lock-in
-- a keyboard-driven terminal UI
-
----
-
-## 🤝 Contributing
-
-Contributions are welcome. Suggested next improvements:
-
-- add more parser edge cases for markdown tasks
-- improve RAG ranking and search combiners
-- add user preferences to the TUI
-- support additional note formats

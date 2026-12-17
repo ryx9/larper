@@ -41,10 +41,11 @@ Do **not** use `tailscale funnel`. Use `tailscale serve` so traffic stays strict
    ```bash
    uv run python api_server.py
    ```
-   Or launch the Textual TUI with the API server embedded:
+   Or launch the Rust TUI with the API server embedded (enabled by default when `API_ENABLED=true`, or forced with `--with-api`; pass `--no-api` to disable):
    ```bash
    uv run python main.py --with-api
    ```
+   See [docs/API_AND_SYNC.md](API_AND_SYNC.md) for the full REST endpoint & sync specification.
 
 3. Verify active Tailscale Serve mapping:
    ```bash

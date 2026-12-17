@@ -1,0 +1,147 @@
+# Rust TUI User Guide (`larper-tui`)
+
+LARPer's primary terminal interface (`tui/`) is written in Rust using `ratatui` + `crossterm`. It follows an `nvim` / `lazygit` keyboard-driven split-pane workflow, adapts strictly to your terminal emulator's ANSI 16 palette, and communicates with LARPer's Python workers over NDJSON stdio (`src/TUI/bridge.py`).
+
+## Layout & Panes
+
+| Pane | Shortcut | Purpose |
+| :--- | :---: | :--- |
+| **`[1] Notes`** | `1` | Vault file navigator with scopes (`Pages`, `Journals`, `All`) and live substring filter (`f`). |
+| **`[2] Tasks`** | `2` | Task sidebar with filter tabs (`Active`, `Today`, `Overdue`, `Done`), status indicators, priority, due badge, and `(r)` recurrence marker. |
+| **`[3] Workspace`** | `3` | Main multi-view area: **Agent**, **Preview** (rendered Markdown), **Calendar** (month grid + day tasks), and **Tags**. |
+| **`[4] Prompt`** | `4` / `i` | Vim-style command/AI prompt bar (`INSERT` mode sends queries to the RAG agent on `Enter`). |
+| **Status Line** | — | Left: mode badge (`NORMAL`, `INSERT`, `EDIT`, `SEARCH`, `COMMAND`, `FILTER`, `CONFIRM`, `HELP`), active file, LLM backend chip. Center: context-sensitive key hints or status message. Right: `N:<notes> T:<active_tasks> !<overdue>`. |
+
+---
+
+## CLI Options & Launch Modes
+
+Via `main.py` or directly via `tui/target/release/larper-tui`:
+
+```bash
+# Default: Rust TUI + Python NDJSON bridge (starts watchdog, RAG, Todoist, FastAPI)
+uv run python main.py
+
+# Direct binary invocation
+./tui/target/release/larper-tui [OPTIONS]
+```
+
+| Flag | Behavior |
+| :--- | :--- |
+| `--no-api` | Disables the embedded FastAPI companion server while keeping the Python bridge active. |
+| `--with-api` | Force-enables the embedded FastAPI server regardless of `.env` `API_ENABLED`. |
+| `--no-backend` | Pure-Rust local mode: reads and writes `ACTIVE_FOLDER` Markdown files and `notes.db` directly with zero Python subprocesses (no LLM chat or Todoist polling). |
+| `--textual` / `--legacy-textual` | Launches the legacy Python Textual UI (`main.py` only). |
+| `-h`, `--help` / `-V`, `--version` | Prints CLI help or crate version. |
+
+---
+
+## Complete Keybindings
+
+### Global (`NORMAL` mode)
+
+| Key | Action |
+| :--- | :--- |
+| `1` / `2` / `3` / `4` | Focus Notes / Tasks / Workspace / Prompt (4 also enters `INSERT` mode). |
+| `Tab` / `Shift+Tab` | Cycle focus forward / backward across panes. |
+| `v` | Cycle Workspace view (`Agent -> Preview -> Calendar -> Tags`) and focus Workspace. |
+| `P` / `A` / `C` / `#` | Jump Workspace directly to Preview / Agent / Calendar / Tags. |
+| `/` | Open vault-wide Search modal (instant local fuzzy ranking merged with backend hybrid search). |
+| `:` | Open command bar. |
+| `i` | Focus Prompt and enter `INSERT` mode. |
+| `r` | Reload vault snapshot (`notes`, `tasks`, `tags`) from disk & SQLite. |
+| `gg` / `G` | Jump to top / bottom of the focused list or scroll view. |
+| `gj` | Open or create today's journal (`journals/YYYY-MM-DD.md`) in `$EDITOR`. |
+| `gp` | Open the **Open / New Note** modal (`NewNoteModal`). |
+| `gn` / `gt` | Focus `[1] Notes` / `[2] Tasks`. |
+| `Ctrl+d` / `Ctrl+u` | Scroll Workspace down / up 10 lines. |
+| `Esc` | Clear active `#tag` filter (if set) or reset status line. |
+| `?` | Open keybinding reference modal. |
+| `q` / `Ctrl+c` | Quit LARPer cleanly (terminates the bridge process cleanly). |
+
+### `[1] Notes` Pane
+
+| Key | Action |
+| :--- | :--- |
+| `j` / `k` or `↓` / `↑` | Move selection (resets preview scroll and updates active file). |
+| `[` / `]` | Cycle scope (`Pages` / `Journals` / `All`). |
+| `f` | Enter `FILTER` mode to filter note list by title/path (`Enter` opens in editor, `Esc` clears). |
+| `p` | Switch Workspace to **Preview** for the highlighted note. |
+| `a` | Open **Open / New Note** modal. |
+| `d` | Prompt confirmation to delete the selected note. |
+| `Enter` / `e` | Open the selected note in external editor (`nvim` preferred). |
+| `l` / `→` | Move focus right to `[3] Workspace`. |
+
+### `[2] Tasks` Pane
+
+| Key | Action |
+| :--- | :--- |
+| `j` / `k` or `↓` / `↑` | Move task selection. |
+| `[` / `]` | Cycle filter (`Active` / `Today` / `Overdue` / `Done`). |
+| `x` / `Space` | Toggle task completion (syncs both SQLite and Markdown line in place). |
+| `a` | Open **Edit Task & Schedule** modal to create a new task (pre-fills today if filter is `Today`). |
+| `e` | Open **Edit Task & Schedule** modal on the Title field. |
+| `c` | Open **Edit Task & Schedule** modal focused directly on the inline **Calendar** picker (or switch Workspace to Calendar if no task exists). |
+| `d` | Prompt confirmation to delete task from SQLite and its source `.md` file. |
+| `Enter` | Open the task's source Markdown file in external editor. |
+
+### `[3] Workspace` Views
+
+- **Agent (`A`)**: `j`/`k` scroll transcript; `y` or `c` copy latest agent reply (uses `wl-copy`, `xclip`/`xsel`, `pbcopy`, or OSC 52); `o` / `Enter` opens the latest referenced note; `h` returns to last left pane.
+- **Preview (`P`)**: `j`/`k` scroll rendered Markdown; `Enter` / `e` opens the current note in external editor.
+- **Calendar (`C`)**:
+  - Month grid: `h`/`j`/`k`/`l` or arrows move cursor across days; `[` / `]` or `H` / `L` switch month; `t` jumps to today; `Space` / `Enter` enters the day's task list; `a` creates a task with the cursor date prefilled.
+  - Day task list: `j`/`k` navigate tasks (`k` at row 0 returns to calendar grid); `x` / `Space` toggles completion; `e` edits; `d` deletes; `Enter` opens source file; `Esc` returns to calendar grid.
+  - Legend markers: `*` active due tasks, `!` overdue tasks, `+` completed tasks.
+- **Tags (`#`)**: `j`/`k` select tag; `Enter` filters Notes/Tasks by `#tag` and jumps to Notes + Preview (`Esc` clears tag filter).
+
+### Modals & Command Bar (`:`)
+
+- **Edit Task & Schedule (`TaskModal`)**:
+  - `Tab` / `↓` and `Shift+Tab` / `↑` cycle fields: **Title -> Due -> Calendar -> Priority -> Tags -> Repeat**.
+  - Inside **Calendar**: `h`/`j`/`k`/`l` move cursor and update due date; `[`/`]` change month; `t` sets today; `Space` picks cursor date; `c` / `Backspace` / `Delete` clears due date.
+  - Inside **Priority**: `h`/`l`/`Space` cycle (`none` / `low` / `medium` / `high`); `0`..`3` set directly.
+  - `Ctrl+s` or `Enter` saves; `Esc` cancels.
+- **Search Modal (`/`)**: Type query (`BackSpace` edits), `Ctrl+j`/`Ctrl+k` or `↓`/`↑` move selection, `Enter` opens selected file, `Esc` closes.
+- **Command Bar (`:`)**:
+  - `:cal` / `:calendar`, `:agent` / `:chat`, `:preview`, `:tags`
+  - `:notes` / `:pages`, `:journals`, `:tasks`, `:today` / `:journal`
+  - `:page [path]` / `:note [path]`, `:add [title]` / `:task [title]`
+  - `:ask <query>`, `:sync` / `:refresh`, `:help`, `:q` / `:quit`
+
+---
+
+## External Editor (`nvim`) Integration
+
+Editor resolution priority in [`Config::resolve_editor`](../tui/src/config.rs):
+1. `LARPER_EDITOR` environment variable (explicit override)
+2. `nvim` on `PATH`
+3. `vim` on `PATH`
+4. `VISUAL` / `EDITOR` environment variables
+5. `vi` / `nano` on `PATH`
+
+When launching an editor, [`run`](../tui/src/app.rs) acquires an `InputGate::pause()` guard that waits until the background stdin polling thread parks outside `crossterm::event::poll`/`read`, leaves raw mode + alternate screen, runs the editor with inherited stdio, restores the TUI, and drains any stale terminal events before redrawing. Once the editor exits, the note is re-parsed and indexed automatically.
+
+---
+
+## Terminal-Native ANSI Theme
+
+[`Theme`](../tui/src/theme.rs) uses only `Color::Reset` and standard ANSI 16 named colors (`Blue`, `Cyan`, `DarkGray`, `Green`, `Yellow`, `Red`, `Magenta`)—verified by unit tests (`is_terminal_native_color`). There are no hardcoded RGB hex values or custom colorschemes; the TUI automatically inherits your terminal emulator's theme (Tokyo Night, Catppuccin, Gruvbox, Nord, light or dark).
+
+---
+
+## Regenerating Documentation Screenshots
+
+Screenshots in `docs/screenshots/` are rendered deterministically via `ratatui::backend::TestBackend` at `120x34` using synthetic sample data (no personal vault notes are ever read):
+
+```bash
+mkdir -p /tmp/larper_shots /tmp/chr-shot
+cargo run --manifest-path tui/Cargo.toml --example render_screenshots -- /tmp/larper_shots
+for name in tui-preview tui-calendar tui-task-modal tui-agent tui-search; do
+  TMPDIR=/tmp chromium --headless --no-sandbox --disable-gpu --force-device-scale-factor=2 \
+    --window-size=1100,680 --default-background-color=1a1b26 --user-data-dir=/tmp/chr-shot \
+    --screenshot=/tmp/larper_shots/${name}-raw.png "file:///tmp/larper_shots/${name}.html"
+  magick /tmp/larper_shots/${name}-raw.png -trim +repage -bordercolor "#1a1b26" -border 20 \
+    "docs/screenshots/${name}.png"
+done
+```
