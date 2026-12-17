@@ -1272,11 +1272,61 @@ impl AppState {
     }
 
     fn handle_filter_notes_key(&mut self, key: KeyEvent) -> Vec<AppEffect> {
+        let is_ctrl_j =
+            key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('j');
+        let is_ctrl_k =
+            key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('k');
         match key.code {
             KeyCode::Esc => {
                 self.note_filter.clear();
                 self.note_selected = 0;
+                self.preview_scroll = 0;
+                if let Some(n) = self.selected_note() {
+                    self.current_file = Some(n.file_path.clone());
+                }
                 self.mode = InputMode::Normal;
+                Vec::new()
+            }
+            KeyCode::Down => {
+                let len = self.filtered_notes().len();
+                if self.note_selected + 1 < len {
+                    self.note_selected += 1;
+                    self.preview_scroll = 0;
+                    if let Some(n) = self.selected_note() {
+                        self.current_file = Some(n.file_path.clone());
+                    }
+                }
+                Vec::new()
+            }
+            KeyCode::Up => {
+                if self.note_selected > 0 {
+                    self.note_selected -= 1;
+                    self.preview_scroll = 0;
+                    if let Some(n) = self.selected_note() {
+                        self.current_file = Some(n.file_path.clone());
+                    }
+                }
+                Vec::new()
+            }
+            _ if is_ctrl_j => {
+                let len = self.filtered_notes().len();
+                if self.note_selected + 1 < len {
+                    self.note_selected += 1;
+                    self.preview_scroll = 0;
+                    if let Some(n) = self.selected_note() {
+                        self.current_file = Some(n.file_path.clone());
+                    }
+                }
+                Vec::new()
+            }
+            _ if is_ctrl_k => {
+                if self.note_selected > 0 {
+                    self.note_selected -= 1;
+                    self.preview_scroll = 0;
+                    if let Some(n) = self.selected_note() {
+                        self.current_file = Some(n.file_path.clone());
+                    }
+                }
                 Vec::new()
             }
             KeyCode::Enter => {
@@ -1291,11 +1341,19 @@ impl AppState {
             KeyCode::Backspace => {
                 self.note_filter.pop();
                 self.note_selected = 0;
+                self.preview_scroll = 0;
+                if let Some(n) = self.selected_note() {
+                    self.current_file = Some(n.file_path.clone());
+                }
                 Vec::new()
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.note_filter.push(c);
                 self.note_selected = 0;
+                self.preview_scroll = 0;
+                if let Some(n) = self.selected_note() {
+                    self.current_file = Some(n.file_path.clone());
+                }
                 Vec::new()
             }
             _ => Vec::new(),
@@ -2084,7 +2142,10 @@ impl AppState {
 
         match mouse.kind {
             MouseEventKind::ScrollDown => {
-                if !matches!(self.mode, InputMode::Normal | InputMode::Insert) {
+                if !matches!(
+                    self.mode,
+                    InputMode::Normal | InputMode::Insert | InputMode::FilterNotes
+                ) {
                     return Vec::new();
                 }
                 if rect_contains(hit_map.notes_area, x, y) {
@@ -2107,7 +2168,10 @@ impl AppState {
                 Vec::new()
             }
             MouseEventKind::ScrollUp => {
-                if !matches!(self.mode, InputMode::Normal | InputMode::Insert) {
+                if !matches!(
+                    self.mode,
+                    InputMode::Normal | InputMode::Insert | InputMode::FilterNotes
+                ) {
                     return Vec::new();
                 }
                 if rect_contains(hit_map.notes_area, x, y) {
@@ -2487,6 +2551,9 @@ impl AppState {
             FocusPane::Notes => {
                 self.note_selected = 0;
                 self.preview_scroll = 0;
+                if let Some(n) = self.selected_note() {
+                    self.current_file = Some(n.file_path.clone());
+                }
             }
             FocusPane::Tasks => self.task_selected = 0,
             FocusPane::Workspace => match self.main_view {
@@ -2507,6 +2574,10 @@ impl AppState {
             FocusPane::Notes => {
                 let len = self.filtered_notes().len();
                 self.note_selected = len.saturating_sub(1);
+                self.preview_scroll = 0;
+                if let Some(n) = self.selected_note() {
+                    self.current_file = Some(n.file_path.clone());
+                }
             }
             FocusPane::Tasks => {
                 let len = self.filtered_tasks(today).len();

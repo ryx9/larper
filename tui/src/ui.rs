@@ -291,7 +291,8 @@ fn render_notes_pane(
         })
         .collect();
 
-    let mut list_state = ListState::default().with_selected(Some(state.note_selected));
+    let selected = state.note_selected.min(notes.len().saturating_sub(1));
+    let mut list_state = ListState::default().with_selected(Some(selected));
     let list = List::new(items).highlight_style(theme.selection(focused));
     frame.render_stateful_widget(list, list_rect, &mut list_state);
 
@@ -449,7 +450,8 @@ fn render_tasks_pane(
         })
         .collect();
 
-    let mut list_state = ListState::default().with_selected(Some(state.task_selected));
+    let selected = state.task_selected.min(tasks.len().saturating_sub(1));
+    let mut list_state = ListState::default().with_selected(Some(selected));
     let list = List::new(items).highlight_style(theme.selection(focused));
     frame.render_stateful_widget(list, inner, &mut list_state);
 
@@ -895,7 +897,7 @@ fn render_preview_view(
         })
         .collect();
     let wrapped = wrap_rich_lines(logical, area.width);
-    let total = wrapped.len().max(1);
+    let total = wrapped.len().max(1).min(u16::MAX as usize);
     let max_scroll = (total as u16).saturating_sub(area.height);
     let scroll_y = state.preview_scroll.min(max_scroll);
 
@@ -1138,7 +1140,8 @@ fn render_tags_view(frame: &mut Frame, state: &AppState, theme: &Theme, area: Re
         })
         .collect();
 
-    let mut list_state = ListState::default().with_selected(Some(state.tag_selected));
+    let selected = state.tag_selected.min(state.tags.len().saturating_sub(1));
+    let mut list_state = ListState::default().with_selected(Some(selected));
     let list = List::new(items).highlight_style(theme.selection(focused));
     frame.render_stateful_widget(list, area, &mut list_state);
 }
@@ -2094,5 +2097,57 @@ mod tests {
             .map(|x| buf[(x, mouse_rect.y)].symbol().to_string())
             .collect();
         assert_eq!(mouse_slice, "[M:on]");
+    }
+
+    #[test]
+    fn scroll_filtered_and_normal_pages_never_panics() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let vault_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let mut notes = crate::data::load_notes_from_disk(&vault_root);
+        notes.push(NoteEntry {
+            filename: "unicode.md".into(),
+            file_path: "pages/unicode.md".into(),
+            scope: NoteScope::Pages,
+            title: "Unicode Edge Case — αβγ".into(),
+            content: "# Unicode\n30–130 animals\n├── Node\nRGB ───────┐\n".into(),
+            modified_epoch: 1,
+            tags: vec!["uni".into()],
+        });
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let theme = Theme::default();
+        let mut st = sample_state(today);
+        st.apply_snapshot(VaultSnapshot {
+            notes,
+            tasks: vec![],
+            tags: vec![],
+        });
+        st.note_scope = NoteScope::Pages;
+        st.main_view = MainView::Preview;
+        st.focus = FocusPane::Notes;
+        st.clamp_selections();
+
+        let backend = TestBackend::new(100, 32);
+        let mut term = Terminal::new(backend).unwrap();
+
+        let page_count = st.filtered_notes().len();
+        for _ in 0..=page_count {
+            term.draw(|f| render_with_today(f, &st, &theme, today))
+                .unwrap();
+            let _ = st.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), today);
+        }
+
+        // Also test filtered pages list scrolling (including in FilterNotes mode)
+        let _ = st.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE), today);
+        let _ = st.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE), today);
+        let filtered_count = st.filtered_notes().len();
+        for _ in 0..=filtered_count {
+            term.draw(|f| render_with_today(f, &st, &theme, today))
+                .unwrap();
+            let _ = st.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), today);
+        }
     }
 }

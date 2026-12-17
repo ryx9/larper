@@ -341,11 +341,9 @@ fn strip_task_marker(t_start: &str, done: bool) -> Option<&str> {
 }
 
 fn strip_ci_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
-    } else {
-        None
-    }
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .and_then(|_| s.get(prefix.len()..))
 }
 
 pub fn extract_note_links(content: &str) -> Vec<String> {
@@ -736,5 +734,24 @@ mod tests {
         let doc = "# Demo\n- [ ] Demo\nSome prose\n";
         let result = remove_task_line(doc, Some("[ ] Demo"), "Demo", None);
         assert_eq!(result, "# Demo\nSome prose\n");
+    }
+
+    #[test]
+    fn render_and_task_matching_handle_multibyte_utf8_at_byte_five() {
+        let theme = Theme::default();
+        let md = "\
+# Unicode Test
+30–130 animals per video
+RGB ───────┐
+├── States (S)
+🟢 Direction 1 — Test
+TODO: check unicode – dash
+";
+        let lines = render_markdown_lines_rich(md, &theme);
+        assert_eq!(lines.len(), 6);
+        assert!(is_task_line("TODO: check unicode – dash"));
+        assert!(!is_task_line("RGB ───────┐"));
+        assert!(!is_task_line("├── States (S)"));
+        assert_eq!(strip_task_prefix("RGB ───────┐"), "RGB ───────┐");
     }
 }

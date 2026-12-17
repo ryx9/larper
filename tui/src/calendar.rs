@@ -174,9 +174,9 @@ pub fn format_due_badge(
 
 fn extract_time_suffix(raw: &str) -> Option<&str> {
     let idx = raw.find('T').or_else(|| raw.find(' '))?;
-    let rest = raw[idx + 1..].trim();
-    if rest.len() >= 5 && rest.as_bytes()[2] == b':' {
-        Some(&rest[..5])
+    let rest = raw.get(idx + 1..)?.trim();
+    if rest.as_bytes().get(2) == Some(&b':') {
+        rest.get(..5)
     } else {
         None
     }
