@@ -2,10 +2,10 @@ use crate::calendar::{
     DueUrgency, build_day_markers, build_month_grid, format_due_badge, format_iso_day, month_title,
     today_date,
 };
-use crate::markdown::render_markdown_lines;
+use crate::markdown::{RichSpan, render_markdown_lines_rich};
 use crate::state::{
-    AppState, ChatRole, ConfirmTarget, FocusPane, InputMode, MainView, TaskField, TaskFilter,
-    TaskModalState,
+    AppState, ChatRole, ConfirmTarget, FocusPane, HitAction, InputMode, MainView, TaskField,
+    TaskFilter, TaskModalState, UiHitMap,
 };
 use crate::theme::Theme;
 use chrono::{Datelike, NaiveDate};
@@ -89,13 +89,27 @@ pub fn compute_layout(area: Rect, prompt_lines: u16) -> UiAreas {
 }
 
 pub fn render(frame: &mut Frame, state: &AppState, theme: &Theme) {
-    render_with_today(frame, state, theme, today_date());
+    let _ = render_with_hits(frame, state, theme);
+}
+
+pub fn render_with_hits(frame: &mut Frame, state: &AppState, theme: &Theme) -> UiHitMap {
+    render_with_today_and_hits(frame, state, theme, today_date())
 }
 
 pub fn render_with_today(frame: &mut Frame, state: &AppState, theme: &Theme, today: NaiveDate) {
+    let _ = render_with_today_and_hits(frame, state, theme, today);
+}
+
+pub fn render_with_today_and_hits(
+    frame: &mut Frame,
+    state: &AppState,
+    theme: &Theme,
+    today: NaiveDate,
+) -> UiHitMap {
+    let mut hit_map = UiHitMap::default();
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
-        return;
+        return hit_map;
     }
 
     // Fill background strictly with terminal default (Color::Reset)
@@ -103,12 +117,16 @@ pub fn render_with_today(frame: &mut Frame, state: &AppState, theme: &Theme, tod
 
     let prompt_lines = (state.prompt_input.lines().count().max(1) as u16) + 2;
     let areas = compute_layout(area, prompt_lines);
+    hit_map.notes_area = areas.notes;
+    hit_map.tasks_area = areas.tasks;
+    hit_map.workspace_area = areas.workspace;
+    hit_map.prompt_area = areas.prompt;
 
-    render_notes_pane(frame, state, theme, areas.notes);
-    render_tasks_pane(frame, state, theme, areas.tasks, today);
-    render_workspace_pane(frame, state, theme, areas.workspace, today);
+    render_notes_pane(frame, state, theme, areas.notes, &mut hit_map);
+    render_tasks_pane(frame, state, theme, areas.tasks, today, &mut hit_map);
+    render_workspace_pane(frame, state, theme, areas.workspace, today, &mut hit_map);
     render_prompt_pane(frame, state, theme, areas.prompt);
-    render_statusline(frame, state, theme, areas.statusline, today);
+    render_statusline(frame, state, theme, areas.statusline, today, &mut hit_map);
 
     // Command bar sits directly over the prompt bottom / statusline edge
     if state.mode == InputMode::Command {
@@ -123,6 +141,8 @@ pub fn render_with_today(frame: &mut Frame, state: &AppState, theme: &Theme, tod
         InputMode::Help => render_help_modal(frame, theme, area),
         _ => {}
     }
+
+    hit_map
 }
 
 fn pane_block<'a>(title: Line<'a>, focused: bool, theme: &Theme) -> Block<'a> {
@@ -137,31 +157,65 @@ fn pane_block<'a>(title: Line<'a>, focused: bool, theme: &Theme) -> Block<'a> {
         .title(title)
 }
 
-fn render_notes_pane(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect) {
+fn title_tab_x_push<'a>(
+    spans: &mut Vec<Span<'a>>,
+    col: &mut u16,
+    text: impl Into<String>,
+    style: Style,
+) {
+    let s = text.into();
+    *col = col.saturating_add(s.chars().count() as u16);
+    spans.push(Span::styled(s, style));
+}
+
+fn render_notes_pane(
+    frame: &mut Frame,
+    state: &AppState,
+    theme: &Theme,
+    area: Rect,
+    hit_map: &mut UiHitMap,
+) {
     let focused = state.focus == FocusPane::Notes && state.mode == InputMode::Normal;
     let notes = state.filtered_notes();
 
-    let scope_spans = [
+    let mut col = area.x.saturating_add(1);
+    let max_x = area.x.saturating_add(area.width.saturating_sub(1));
+    let mut title_spans = Vec::new();
+    title_tab_x_push(
+        &mut title_spans,
+        &mut col,
+        " [1] Notes ",
+        theme.border_title(focused),
+    );
+    title_tab_x_push(
+        &mut title_spans,
+        &mut col,
+        format!("({})", notes.len()),
+        theme.muted(),
+    );
+
+    for s in [
         crate::data::NoteScope::Pages,
         crate::data::NoteScope::Journals,
         crate::data::NoteScope::All,
-    ]
-    .into_iter()
-    .flat_map(|s| {
+    ] {
+        title_tab_x_push(&mut title_spans, &mut col, " ", Style::default());
         let active = s == state.note_scope;
         let style = if active {
             theme.tab_active(focused)
         } else {
             theme.tab_inactive()
         };
-        [Span::raw(" "), Span::styled(s.label(), style)]
-    });
-
-    let mut title_spans = vec![
-        Span::styled(" [1] Notes ", theme.border_title(focused)),
-        Span::styled(format!("({})", notes.len()), theme.muted()),
-    ];
-    title_spans.extend(scope_spans);
+        let label = s.label();
+        let w = label.chars().count() as u16;
+        if col < max_x {
+            hit_map.actions.push((
+                Rect::new(col, area.y, w.min(max_x - col), 1),
+                HitAction::SelectScope(s),
+            ));
+        }
+        title_tab_x_push(&mut title_spans, &mut col, label, style);
+    }
     title_spans.push(Span::raw(" "));
 
     let block = pane_block(Line::from(title_spans), focused, theme);
@@ -240,6 +294,18 @@ fn render_notes_pane(frame: &mut Frame, state: &AppState, theme: &Theme, area: R
     let mut list_state = ListState::default().with_selected(Some(state.note_selected));
     let list = List::new(items).highlight_style(theme.selection(focused));
     frame.render_stateful_widget(list, list_rect, &mut list_state);
+
+    let off = list_state.offset();
+    for r in 0..list_rect.height as usize {
+        let idx = off + r;
+        if idx >= notes.len() {
+            break;
+        }
+        hit_map.actions.push((
+            Rect::new(list_rect.x, list_rect.y + r as u16, list_rect.width, 1),
+            HitAction::SelectNoteRow(idx),
+        ));
+    }
 }
 
 fn render_tasks_pane(
@@ -248,12 +314,29 @@ fn render_tasks_pane(
     theme: &Theme,
     area: Rect,
     today: NaiveDate,
+    hit_map: &mut UiHitMap,
 ) {
     let focused = state.focus == FocusPane::Tasks && state.mode == InputMode::Normal;
     let tasks = state.filtered_tasks(today);
 
     let compact_tabs = area.width < 44;
-    let filter_spans = [
+    let mut col = area.x.saturating_add(1);
+    let max_x = area.x.saturating_add(area.width.saturating_sub(1));
+    let mut title_spans = Vec::new();
+    title_tab_x_push(
+        &mut title_spans,
+        &mut col,
+        " [2] Tasks ",
+        theme.border_title(focused),
+    );
+    title_tab_x_push(
+        &mut title_spans,
+        &mut col,
+        format!("({})", tasks.len()),
+        theme.muted(),
+    );
+
+    for (f, lbl) in [
         (
             TaskFilter::Active,
             if compact_tabs { "Act" } else { "Active" },
@@ -264,23 +347,23 @@ fn render_tasks_pane(
             if compact_tabs { "Late" } else { "Overdue" },
         ),
         (TaskFilter::Done, "Done"),
-    ]
-    .into_iter()
-    .flat_map(|(f, lbl)| {
+    ] {
+        title_tab_x_push(&mut title_spans, &mut col, " ", Style::default());
         let active = f == state.task_filter;
         let style = if active {
             theme.tab_active(focused)
         } else {
             theme.tab_inactive()
         };
-        [Span::raw(" "), Span::styled(lbl, style)]
-    });
-
-    let mut title_spans = vec![
-        Span::styled(" [2] Tasks ", theme.border_title(focused)),
-        Span::styled(format!("({})", tasks.len()), theme.muted()),
-    ];
-    title_spans.extend(filter_spans);
+        let w = lbl.chars().count() as u16;
+        if col < max_x {
+            hit_map.actions.push((
+                Rect::new(col, area.y, w.min(max_x - col), 1),
+                HitAction::SelectTaskFilter(f),
+            ));
+        }
+        title_tab_x_push(&mut title_spans, &mut col, lbl, style);
+    }
     title_spans.push(Span::raw(" "));
 
     let block = pane_block(Line::from(title_spans), focused, theme);
@@ -369,6 +452,23 @@ fn render_tasks_pane(
     let mut list_state = ListState::default().with_selected(Some(state.task_selected));
     let list = List::new(items).highlight_style(theme.selection(focused));
     frame.render_stateful_widget(list, inner, &mut list_state);
+
+    let off = list_state.offset();
+    for r in 0..inner.height as usize {
+        let idx = off + r;
+        if idx >= tasks.len() {
+            break;
+        }
+        let row_y = inner.y + r as u16;
+        hit_map.actions.push((
+            Rect::new(inner.x, row_y, inner.width, 1),
+            HitAction::SelectTaskRow(idx),
+        ));
+        hit_map.actions.push((
+            Rect::new(inner.x, row_y, inner.width.min(4), 1),
+            HitAction::ToggleTaskRow(idx),
+        ));
+    }
 }
 
 fn render_workspace_pane(
@@ -377,6 +477,7 @@ fn render_workspace_pane(
     theme: &Theme,
     area: Rect,
     today: NaiveDate,
+    hit_map: &mut UiHitMap,
 ) {
     let focused = state.focus == FocusPane::Workspace && state.mode == InputMode::Normal;
     let views = [
@@ -386,16 +487,31 @@ fn render_workspace_pane(
         (MainView::Tags, "Tags"),
     ];
 
-    let mut title_spans = vec![Span::styled(" [3] Workspace ", theme.border_title(focused))];
+    let mut col = area.x.saturating_add(1);
+    let max_x = area.x.saturating_add(area.width.saturating_sub(1));
+    let mut title_spans = Vec::new();
+    title_tab_x_push(
+        &mut title_spans,
+        &mut col,
+        " [3] Workspace ",
+        theme.border_title(focused),
+    );
     for (v, label) in views {
+        title_tab_x_push(&mut title_spans, &mut col, " ", Style::default());
         let active = state.main_view == v;
         let style = if active {
             theme.tab_active(focused)
         } else {
             theme.tab_inactive()
         };
-        title_spans.push(Span::raw(" "));
-        title_spans.push(Span::styled(label, style));
+        let w = label.chars().count() as u16;
+        if col < max_x {
+            hit_map.actions.push((
+                Rect::new(col, area.y, w.min(max_x - col), 1),
+                HitAction::SelectView(v),
+            ));
+        }
+        title_tab_x_push(&mut title_spans, &mut col, label, style);
     }
 
     match state.main_view {
@@ -440,15 +556,125 @@ fn render_workspace_pane(
     }
 
     match state.main_view {
-        MainView::Agent => render_agent_view(frame, state, theme, inner),
-        MainView::Preview => render_preview_view(frame, state, theme, inner),
+        MainView::Agent => render_agent_view(frame, state, theme, inner, hit_map),
+        MainView::Preview => render_preview_view(frame, state, theme, inner, hit_map),
         MainView::Calendar => render_calendar_view(frame, state, theme, inner, today, focused),
         MainView::Tags => render_tags_view(frame, state, theme, inner, focused),
     }
 }
 
-fn render_agent_view(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect) {
-    let ref_h = u16::from(!state.referenced_notes.is_empty() && area.height >= 4);
+struct RichSeg {
+    span: Span<'static>,
+    action: Option<HitAction>,
+    link: Option<String>,
+}
+
+struct WrappedHit {
+    col: u16,
+    len: u16,
+    action: Option<HitAction>,
+    link: Option<String>,
+}
+
+struct WrappedLine {
+    spans: Vec<Span<'static>>,
+    hits: Vec<WrappedHit>,
+}
+
+fn wrap_rich_lines(logical: Vec<Vec<RichSeg>>, width: u16) -> Vec<WrappedLine> {
+    let max_w = width.max(1) as usize;
+    let mut out = Vec::new();
+
+    for line_segs in logical {
+        if line_segs.is_empty() {
+            out.push(WrappedLine {
+                spans: vec![Span::raw("")],
+                hits: Vec::new(),
+            });
+            continue;
+        }
+
+        let mut cur_spans: Vec<Span<'static>> = Vec::new();
+        let mut cur_hits: Vec<WrappedHit> = Vec::new();
+        let mut cur_col: usize = 0;
+
+        for seg in line_segs {
+            let style = seg.span.style;
+            let text = seg.span.content.into_owned();
+            if text.is_empty() {
+                continue;
+            }
+            let mut chars = text.chars().peekable();
+            while chars.peek().is_some() {
+                if cur_col >= max_w {
+                    out.push(WrappedLine {
+                        spans: std::mem::take(&mut cur_spans),
+                        hits: std::mem::take(&mut cur_hits),
+                    });
+                    cur_col = 0;
+                }
+                let avail = max_w - cur_col;
+                let mut chunk = String::new();
+                let mut taken = 0;
+                while taken < avail {
+                    let Some(c) = chars.next() else {
+                        break;
+                    };
+                    chunk.push(c);
+                    taken += 1;
+                }
+                if taken > 0 {
+                    if seg.action.is_some() || seg.link.is_some() {
+                        cur_hits.push(WrappedHit {
+                            col: cur_col as u16,
+                            len: taken as u16,
+                            action: seg.action,
+                            link: seg.link.clone(),
+                        });
+                    }
+                    cur_spans.push(Span::styled(chunk, style));
+                    cur_col += taken;
+                }
+            }
+        }
+
+        out.push(WrappedLine {
+            spans: cur_spans,
+            hits: cur_hits,
+        });
+    }
+
+    out
+}
+
+fn push_rich_spans(
+    target: &mut Vec<RichSeg>,
+    rich: Vec<RichSpan>,
+    default_action: Option<HitAction>,
+) {
+    for (span, link) in rich {
+        target.push(RichSeg {
+            span,
+            action: default_action,
+            link,
+        });
+    }
+}
+
+fn render_agent_view(
+    frame: &mut Frame,
+    state: &AppState,
+    theme: &Theme,
+    area: Rect,
+    hit_map: &mut UiHitMap,
+) {
+    let ref_h: u16 = if state.referenced_notes.is_empty() || area.height < 4 {
+        0
+    } else if state.referenced_notes.len() > 2 && area.height >= 6 {
+        2
+    } else {
+        1
+    };
     let split = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(ref_h)])
@@ -472,71 +698,186 @@ fn render_agent_view(frame: &mut Frame, state: &AppState, theme: &Theme, area: R
         ];
         frame.render_widget(Paragraph::new(lines), chat_area);
     } else {
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        for msg in &state.chat {
+        let mut logical: Vec<Vec<RichSeg>> = Vec::new();
+        for (msg_idx, msg) in state.chat.iter().enumerate() {
             let (role_lbl, role_style) = match msg.role {
                 ChatRole::You => ("you", theme.role_you()),
                 ChatRole::Agent => ("agent", theme.role_agent()),
                 ChatRole::System => ("sys", theme.warn()),
             };
-            lines.push(Line::from(vec![
-                Span::styled(role_lbl, role_style),
-                Span::styled(format!(" {}", msg.timestamp), theme.muted()),
-            ]));
+            let is_selected = state.chat_selected_msg == Some(msg_idx);
+            let mut hdr_segs = vec![
+                RichSeg {
+                    span: Span::styled(
+                        if is_selected { "▸ " } else { "  " },
+                        if is_selected {
+                            theme.accent_bold()
+                        } else {
+                            theme.muted()
+                        },
+                    ),
+                    action: Some(HitAction::SelectChatMsg(msg_idx)),
+                    link: None,
+                },
+                RichSeg {
+                    span: Span::styled(role_lbl, role_style),
+                    action: Some(HitAction::SelectChatMsg(msg_idx)),
+                    link: None,
+                },
+                RichSeg {
+                    span: Span::styled(format!(" {}", msg.timestamp), theme.muted()),
+                    action: Some(HitAction::SelectChatMsg(msg_idx)),
+                    link: None,
+                },
+            ];
+            if !msg.text.trim().is_empty() {
+                hdr_segs.push(RichSeg {
+                    span: Span::raw("  "),
+                    action: Some(HitAction::SelectChatMsg(msg_idx)),
+                    link: None,
+                });
+                hdr_segs.push(RichSeg {
+                    span: Span::styled(
+                        "[copy]",
+                        if is_selected {
+                            theme.tab_active(true)
+                        } else {
+                            theme.muted()
+                        },
+                    ),
+                    action: Some(HitAction::CopyChatMsg(msg_idx)),
+                    link: None,
+                });
+            }
+            logical.push(hdr_segs);
+
             if msg.text.is_empty() {
-                lines.push(Line::from(Span::styled("  …", theme.muted())));
+                logical.push(vec![RichSeg {
+                    span: Span::styled("  …", theme.muted()),
+                    action: Some(HitAction::SelectChatMsg(msg_idx)),
+                    link: None,
+                }]);
             } else {
-                for md_line in render_markdown_lines(&msg.text, theme) {
-                    let mut spans = vec![Span::raw("  ")];
-                    spans.extend(md_line.spans);
-                    lines.push(Line::from(spans));
+                for rich_line in render_markdown_lines_rich(&msg.text, theme) {
+                    let mut segs = vec![RichSeg {
+                        span: Span::raw("  "),
+                        action: Some(HitAction::SelectChatMsg(msg_idx)),
+                        link: None,
+                    }];
+                    push_rich_spans(
+                        &mut segs,
+                        rich_line,
+                        Some(HitAction::SelectChatMsg(msg_idx)),
+                    );
+                    logical.push(segs);
                 }
             }
-            lines.push(Line::from(""));
+            logical.push(Vec::new());
         }
 
         if !state.live_tools.is_empty() {
-            let tool_spans: Vec<Span<'static>> = state
+            let tool_segs = state
                 .live_tools
                 .iter()
-                .flat_map(|t| {
+                .map(|t| {
                     let (badge, style) = match t.ok {
                         Some(true) => ("ok", theme.ok()),
                         Some(false) => ("err", theme.err()),
                         None => ("..", theme.warn()),
                     };
-                    [Span::styled(format!("[{badge}:{}] ", t.name), style)]
+                    RichSeg {
+                        span: Span::styled(format!("[{badge}:{}] ", t.name), style),
+                        action: None,
+                        link: None,
+                    }
                 })
                 .collect();
-            lines.push(Line::from(tool_spans));
+            logical.push(tool_segs);
         }
 
-        let total_lines = lines.len() as u16;
+        let wrapped = wrap_rich_lines(logical, chat_area.width);
+        let total_lines = wrapped.len() as u16;
         let max_scroll = total_lines.saturating_sub(chat_area.height);
         let scroll_y = if state.chat_scroll_bottom {
             max_scroll
         } else {
             state.chat_scroll_offset.min(max_scroll)
         };
-        let para = Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll_y, 0));
-        frame.render_widget(para, chat_area);
+
+        let mut visible_lines: Vec<Line<'static>> = Vec::with_capacity(chat_area.height as usize);
+        for (vis_row, wline) in wrapped
+            .into_iter()
+            .skip(scroll_y as usize)
+            .take(chat_area.height as usize)
+            .enumerate()
+        {
+            let y = chat_area.y + vis_row as u16;
+            for hit in wline.hits {
+                let rect = Rect::new(chat_area.x + hit.col, y, hit.len, 1);
+                if let Some(act) = hit.action {
+                    hit_map.actions.push((rect, act));
+                }
+                if let Some(link) = hit.link {
+                    hit_map.ref_links.push((rect, link));
+                }
+            }
+            visible_lines.push(Line::from(wline.spans));
+        }
+
+        frame.render_widget(Paragraph::new(visible_lines), chat_area);
     }
 
     if ref_h > 0 {
-        let mut rspans = vec![Span::styled("ref: ", theme.muted())];
+        let mut row_lines: Vec<Line<'static>> = Vec::new();
+        let mut cur_spans = vec![Span::styled("ref: ", theme.muted())];
+        let mut cur_x = ref_area.x.saturating_add(5);
+        let mut cur_y = ref_area.y;
+        let max_x = ref_area.x.saturating_add(ref_area.width);
+        let max_y = ref_area.y.saturating_add(ref_area.height);
+        let sel_ref = state
+            .selected_ref
+            .min(state.referenced_notes.len().saturating_sub(1));
+
         for (i, path) in state.referenced_notes.iter().enumerate() {
-            if i > 0 {
-                rspans.push(Span::styled("  ", theme.muted()));
+            let pill = format!("[{}] {}", i + 1, path);
+            let pill_w = pill.chars().count() as u16;
+            let sep_w = u16::from(cur_spans.len() > 1) * 2;
+            if cur_x.saturating_add(sep_w + pill_w) > max_x && cur_y + 1 < max_y {
+                row_lines.push(Line::from(std::mem::take(&mut cur_spans)));
+                cur_y += 1;
+                cur_x = ref_area.x;
+            } else if cur_spans.len() > 1 {
+                cur_spans.push(Span::styled("  ", theme.muted()));
+                cur_x = cur_x.saturating_add(2);
             }
-            rspans.push(Span::styled(path.clone(), theme.link()));
+            if cur_x < max_x {
+                let avail_w = pill_w.min(max_x - cur_x);
+                hit_map
+                    .ref_links
+                    .push((Rect::new(cur_x, cur_y, avail_w, 1), path.clone()));
+            }
+            let style = if i == sel_ref {
+                theme.tab_active(true)
+            } else {
+                theme.link()
+            };
+            cur_spans.push(Span::styled(pill, style));
+            cur_x = cur_x.saturating_add(pill_w);
         }
-        frame.render_widget(Paragraph::new(Line::from(rspans)), ref_area);
+        if !cur_spans.is_empty() {
+            row_lines.push(Line::from(cur_spans));
+        }
+        frame.render_widget(Paragraph::new(row_lines), ref_area);
     }
 }
 
-fn render_preview_view(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect) {
+fn render_preview_view(
+    frame: &mut Frame,
+    state: &AppState,
+    theme: &Theme,
+    area: Rect,
+    hit_map: &mut UiHitMap,
+) {
     let Some(note) = state.selected_note() else {
         frame.render_widget(
             Paragraph::new(Span::styled("  no note selected", theme.muted())),
@@ -545,15 +886,38 @@ fn render_preview_view(frame: &mut Frame, state: &AppState, theme: &Theme, area:
         return;
     };
 
-    let md_lines = render_markdown_lines(&note.content, theme);
-    let total = md_lines.len().max(1);
+    let logical: Vec<Vec<RichSeg>> = render_markdown_lines_rich(&note.content, theme)
+        .into_iter()
+        .map(|rich_line| {
+            let mut segs = Vec::new();
+            push_rich_spans(&mut segs, rich_line, None);
+            segs
+        })
+        .collect();
+    let wrapped = wrap_rich_lines(logical, area.width);
+    let total = wrapped.len().max(1);
     let max_scroll = (total as u16).saturating_sub(area.height);
     let scroll_y = state.preview_scroll.min(max_scroll);
 
-    let para = Paragraph::new(md_lines)
-        .wrap(Wrap { trim: false })
-        .scroll((scroll_y, 0));
-    frame.render_widget(para, area);
+    let mut visible_lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
+    for (vis_row, wline) in wrapped
+        .into_iter()
+        .skip(scroll_y as usize)
+        .take(area.height as usize)
+        .enumerate()
+    {
+        let y = area.y + vis_row as u16;
+        for hit in wline.hits {
+            if let Some(link) = hit.link {
+                hit_map
+                    .ref_links
+                    .push((Rect::new(area.x + hit.col, y, hit.len, 1), link));
+            }
+        }
+        visible_lines.push(Line::from(wline.spans));
+    }
+
+    frame.render_widget(Paragraph::new(visible_lines), area);
 }
 
 fn render_calendar_view(
@@ -828,6 +1192,7 @@ fn render_statusline(
     theme: &Theme,
     area: Rect,
     today: NaiveDate,
+    hit_map: &mut UiHitMap,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -871,21 +1236,39 @@ fn render_statusline(
     };
 
     let llm_chip = format!(" [{}]", state.llm_label);
-    let fixed_len = mode_name.len()
-        + 2
-        + 1
-        + file_part.chars().count()
-        + llm_chip.len()
-        + right_counts.len()
-        + 2;
+    let mouse_chip = if state.mouse_capture {
+        "[M:on]"
+    } else {
+        "[M:off]"
+    };
+    let mouse_style = if state.mouse_capture {
+        theme.accent()
+    } else {
+        theme.warn()
+    };
+
+    let left_prefix_len =
+        mode_name.len() + 2 + 1 + file_part.chars().count() + llm_chip.chars().count() + 1;
+    let mouse_len = mouse_chip.len();
+    let fixed_len = left_prefix_len + mouse_len + 2 + right_counts.len();
     let avail = (area.width as usize).saturating_sub(fixed_len);
     let hint_text = truncate_chars(center_hint, avail);
     let pad = avail.saturating_sub(hint_text.chars().count());
+
+    let mouse_x = area.x.saturating_add(left_prefix_len as u16);
+    if mouse_x < area.x.saturating_add(area.width) {
+        let mw = (mouse_len as u16).min(area.x + area.width - mouse_x);
+        hit_map
+            .actions
+            .push((Rect::new(mouse_x, area.y, mw, 1), HitAction::ToggleMouse));
+    }
 
     let spans = vec![
         Span::styled(format!(" {mode_name} "), mode_style),
         Span::styled(format!(" {file_part}"), theme.text()),
         Span::styled(llm_chip, theme.muted()),
+        Span::raw(" "),
+        Span::styled(mouse_chip, mouse_style),
         Span::raw("  "),
         Span::styled(hint_text, theme.muted()),
         Span::raw(" ".repeat(pad)),
@@ -1335,7 +1718,7 @@ fn render_confirm_modal(frame: &mut Frame, state: &AppState, theme: &Theme, area
 }
 
 fn render_help_modal(frame: &mut Frame, theme: &Theme, area: Rect) {
-    let modal_rect = centered_rect(area, 74, 72, 42, 16);
+    let modal_rect = centered_rect(area, 76, 78, 44, 18);
     frame.render_widget(Clear, modal_rect);
 
     let block = Block::default()
@@ -1364,8 +1747,23 @@ fn render_help_modal(frame: &mut Frame, theme: &Theme, area: Rect) {
             "cycle Workspace view (Preview/Agent/Cal/Tags)",
         ),
         row("/  :  r  ?", "search / command / refresh / help"),
+        row("M  (:mouse)", "toggle clickable UI vs terminal text select"),
         row("gj  gp", "open today's journal / open or create page"),
         row("i  q", "prompt insert mode / quit"),
+        Line::from(""),
+        Line::from(Span::styled(" Agent & References", theme.heading(2))),
+        row(
+            "[ / ]  y  Y",
+            "select message / copy selected / copy full log",
+        ),
+        row(
+            "<- / ->  p  o",
+            "cycle ref / preview ref / open ref in $EDITOR",
+        ),
+        row(
+            "Click",
+            "[copy] copies reply; ref link previews (Ctrl+click edits)",
+        ),
         Line::from(""),
         Line::from(Span::styled(" Notes & Tasks", theme.heading(2))),
         row("j / k  [ / ]", "move / cycle scope or task filter"),
@@ -1417,6 +1815,7 @@ mod tests {
             todoist_enabled: false,
             llm_label: "claude".into(),
             has_llm_key: true,
+            mouse_capture: true,
         };
         let mut st = AppState::new_with_today(&cfg, today);
         st.apply_snapshot(VaultSnapshot {
@@ -1495,11 +1894,13 @@ mod tests {
                         role: ChatRole::You,
                         timestamp: "10:00".into(),
                         text: "summarize tasks".into(),
+                        references: vec![],
                     });
                     st.chat.push(ChatMessage {
                         role: ChatRole::Agent,
                         timestamp: "10:01".into(),
                         text: "You have **1** active task in journals/2026-12-17.md".into(),
+                        references: vec!["journals/2026-12-17.md".into()],
                     });
                     st.referenced_notes.push("journals/2026-12-17.md".into());
                 }
@@ -1607,5 +2008,91 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn render_with_hits_records_copy_badges_clickable_refs_and_mouse_toggle() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let theme = Theme::default();
+        let mut st = sample_state(today);
+        st.main_view = MainView::Agent;
+        st.chat.push(ChatMessage {
+            role: ChatRole::You,
+            timestamp: "10:00".into(),
+            text: "check journals/2026-12-17.md".into(),
+            references: vec![],
+        });
+        st.chat.push(ChatMessage {
+            role: ChatRole::Agent,
+            timestamp: "10:01".into(),
+            text: "Look at [[architecture]] and journals/2026-12-17.md.".into(),
+            references: vec![
+                "pages/architecture.md".into(),
+                "journals/2026-12-17.md".into(),
+            ],
+        });
+        st.chat_selected_msg = Some(1);
+        st.referenced_notes = vec![
+            "pages/architecture.md".into(),
+            "journals/2026-12-17.md".into(),
+        ];
+
+        let backend = TestBackend::new(120, 36);
+        let mut term = Terminal::new(backend).unwrap();
+        let mut hit_map = UiHitMap::default();
+        term.draw(|f| {
+            hit_map = render_with_today_and_hits(f, &st, &theme, today);
+        })
+        .unwrap();
+
+        let text = buffer_text(&term);
+        assert!(text.contains("[copy]"));
+        assert!(text.contains("[M:on]"));
+        assert!(text.contains("[1] pages/architecture.md"));
+
+        assert!(
+            hit_map
+                .actions
+                .iter()
+                .any(|(_, a)| *a == HitAction::CopyChatMsg(0))
+        );
+        assert!(
+            hit_map
+                .actions
+                .iter()
+                .any(|(_, a)| *a == HitAction::CopyChatMsg(1))
+        );
+        assert!(
+            hit_map
+                .actions
+                .iter()
+                .any(|(_, a)| *a == HitAction::ToggleMouse)
+        );
+        assert!(
+            hit_map
+                .ref_links
+                .iter()
+                .filter(|(_, target)| target == "pages/architecture.md")
+                .count()
+                >= 2
+        );
+        assert!(
+            hit_map
+                .ref_links
+                .iter()
+                .any(|(_, target)| target == "journals/2026-12-17.md")
+        );
+
+        let buf = term.backend().buffer();
+        let mouse_rect = hit_map
+            .actions
+            .iter()
+            .find(|(_, a)| *a == HitAction::ToggleMouse)
+            .unwrap()
+            .0;
+        let mouse_slice: String = (mouse_rect.x..mouse_rect.x + mouse_rect.width)
+            .map(|x| buf[(x, mouse_rect.y)].symbol().to_string())
+            .collect();
+        assert_eq!(mouse_slice, "[M:on]");
     }
 }

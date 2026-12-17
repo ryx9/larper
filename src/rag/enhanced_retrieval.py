@@ -195,11 +195,34 @@ async def search_and_enrich_blocks(
     if not scores:
         return []
 
+    # Drop stale vector/hierarchical IDs that no longer exist in active SQLite blocks
+    # so old FAISS entries cannot crowd out live vault results.
+    from src.ingestion.db.connection import get_connection
+
+    candidate_ids = list(scores.keys())
+    valid_ids: set[int] = set()
+    try:
+        async with get_connection() as conn:
+            placeholders = ",".join("?" * len(candidate_ids))
+            cur = await conn.execute(
+                f"""
+                SELECT b.id FROM blocks b
+                JOIN notes n ON b.note_id = n.id
+                WHERE n.deleted_at IS NULL AND b.id IN ({placeholders})
+                """,
+                candidate_ids,
+            )
+            valid_ids = {int(r["id"]) for r in await cur.fetchall()}
+    except Exception:
+        valid_ids = set(candidate_ids)
+
     ranked = sorted(
-        scores.items(),
+        ((bid, sigs) for bid, sigs in scores.items() if bid in valid_ids),
         key=lambda item: _enhanced_weighted_score(item[1], query_type),
         reverse=True,
     )
+    if not ranked:
+        return []
 
     block_ids = [bid for bid, _ in ranked[: max(k * 2, k)]]
     enriched = await get_enriched_blocks_data(block_ids)

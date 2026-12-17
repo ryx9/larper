@@ -458,15 +458,20 @@ class MultiHierarchicalVectorDB:
 
 
 # ---------------------------------------------------------------------------
-# Singleton
+# Singleton (thread-safe)
 # ---------------------------------------------------------------------------
+import threading as _threading
+
 _hier_db: Optional[MultiHierarchicalVectorDB] = None
+_hier_db_lock = _threading.Lock()
 
 
 def get_hierarchical_db() -> MultiHierarchicalVectorDB:
     global _hier_db
     if _hier_db is None:
-        _hier_db = MultiHierarchicalVectorDB()
+        with _hier_db_lock:
+            if _hier_db is None:
+                _hier_db = MultiHierarchicalVectorDB()
     return _hier_db
 
 

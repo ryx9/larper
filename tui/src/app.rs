@@ -6,10 +6,12 @@ use crate::data::{
     delete_local_note, delete_local_task, ensure_today_journal, load_snapshot, update_local_task,
 };
 use crate::protocol::{BridgeEvent, BridgeRequest, parse_event_line, serialize_request};
-use crate::state::{AppEffect, AppState};
+use crate::state::{AppEffect, AppState, UiHitMap};
 use crate::theme::Theme;
-use crate::ui::render;
-use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
+use crate::ui::render_with_hits;
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, KeyEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -21,6 +23,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{
     Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, Sender},
 };
 use std::thread::{self, JoinHandle};
@@ -101,6 +104,7 @@ pub struct CliArgs {
     pub no_api: bool,
     pub no_backend: bool,
     pub with_api: bool,
+    pub no_mouse: bool,
     pub show_help: bool,
     pub show_version: bool,
 }
@@ -119,6 +123,7 @@ impl CliArgs {
                     parsed.no_api = true;
                 }
                 "--with-api" => parsed.with_api = true,
+                "--no-mouse" => parsed.no_mouse = true,
                 "-h" | "--help" => parsed.show_help = true,
                 "-V" | "--version" => parsed.show_version = true,
                 other => return Err(format!("unknown flag: {other}")),
@@ -128,7 +133,7 @@ impl CliArgs {
     }
 
     pub fn usage() -> &'static str {
-        "larper-tui [OPTIONS]\n\nOPTIONS:\n  --no-api       Disable embedded FastAPI background server\n  --no-backend   Run pure-Rust local SQLite/vault mode without Python bridge\n  --with-api     Force enable embedded FastAPI server\n  -h, --help     Show help\n  -V, --version  Show version"
+        "larper-tui [OPTIONS]\n\nOPTIONS:\n  --no-api       Disable embedded FastAPI background server\n  --no-backend   Run pure-Rust local SQLite/vault mode without Python bridge\n  --with-api     Force enable embedded FastAPI server\n  --no-mouse     Start with terminal mouse capture disabled (native text selection)\n  -h, --help     Show help\n  -V, --version  Show version"
     }
 }
 
@@ -137,19 +142,26 @@ enum AppEvent {
     Input(Event),
     Bridge(BridgeEvent),
     BridgeExited(String),
+    Snapshot(crate::data::VaultSnapshot),
     Tick,
 }
 
 struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     active: bool,
+    mouse_enabled: bool,
 }
 
 impl TerminalGuard {
-    fn enter() -> io::Result<Self> {
+    fn enter(mouse_enabled: bool) -> io::Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
         if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(err);
+        }
+        if mouse_enabled && let Err(err) = execute!(stdout, EnableMouseCapture) {
+            let _ = execute!(stdout, LeaveAlternateScreen);
             let _ = disable_raw_mode();
             return Err(err);
         }
@@ -158,12 +170,18 @@ impl TerminalGuard {
             Ok(t) => t,
             Err(err) => {
                 let _ = disable_raw_mode();
+                if mouse_enabled {
+                    let _ = execute!(io::stdout(), DisableMouseCapture);
+                }
                 let _ = execute!(io::stdout(), LeaveAlternateScreen);
                 return Err(err);
             }
         };
         if let Err(err) = terminal.clear() {
             let _ = disable_raw_mode();
+            if mouse_enabled {
+                let _ = execute!(terminal.backend_mut(), DisableMouseCapture);
+            }
             let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
             let _ = terminal.show_cursor();
             return Err(err);
@@ -171,11 +189,28 @@ impl TerminalGuard {
         Ok(Self {
             terminal,
             active: true,
+            mouse_enabled,
         })
+    }
+
+    fn set_mouse(&mut self, enabled: bool) -> io::Result<()> {
+        self.mouse_enabled = enabled;
+        if self.active {
+            if enabled {
+                execute!(self.terminal.backend_mut(), EnableMouseCapture)?;
+            } else {
+                execute!(self.terminal.backend_mut(), DisableMouseCapture)?;
+            }
+            self.terminal.backend_mut().flush()?;
+        }
+        Ok(())
     }
 
     fn suspend(&mut self) -> io::Result<()> {
         if self.active {
+            if self.mouse_enabled {
+                execute!(self.terminal.backend_mut(), DisableMouseCapture)?;
+            }
             disable_raw_mode()?;
             execute!(self.terminal.backend_mut(), LeaveAlternateScreen)?;
             self.terminal.show_cursor()?;
@@ -189,6 +224,9 @@ impl TerminalGuard {
         if !self.active {
             enable_raw_mode()?;
             execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
+            if self.mouse_enabled {
+                execute!(self.terminal.backend_mut(), EnableMouseCapture)?;
+            }
             self.terminal.clear()?;
             self.terminal.backend_mut().flush()?;
             self.active = true;
@@ -200,6 +238,9 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if self.active {
+            if self.mouse_enabled {
+                let _ = execute!(self.terminal.backend_mut(), DisableMouseCapture);
+            }
             let _ = disable_raw_mode();
             let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
             let _ = self.terminal.show_cursor();
@@ -292,6 +333,36 @@ impl Drop for BridgeProcess {
     }
 }
 
+fn apply_loaded_snapshot(state: &mut AppState, snap: crate::data::VaultSnapshot) {
+    state.apply_snapshot(snap);
+    if state.current_file.is_none()
+        && let Some(first_note) = state.filtered_notes().first()
+    {
+        state.current_file = Some(first_note.file_path.clone());
+    }
+    if state.status_msg == "loading vault..." {
+        state.status_msg = "ready".into();
+    }
+}
+
+fn spawn_snapshot_worker(config: &Config, tx: &Sender<AppEvent>, in_flight: &Arc<AtomicBool>) {
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let active_folder = config.active_folder.clone();
+    let db_path = config.db_path.clone();
+    let tx = tx.clone();
+    let flag = Arc::clone(in_flight);
+    thread::spawn(move || {
+        let snap = load_snapshot(&active_folder, &db_path);
+        flag.store(false, Ordering::Release);
+        let _ = tx.send(AppEvent::Snapshot(snap));
+    });
+}
+
 pub fn run(args: CliArgs) -> Result<(), String> {
     let mut config = Config::load();
     if args.no_api {
@@ -299,19 +370,17 @@ pub fn run(args: CliArgs) -> Result<(), String> {
     } else if args.with_api {
         config.api_enabled = true;
     }
-
-    let mut state = AppState::new(&config);
-    state.apply_snapshot(load_snapshot(&config.active_folder, &config.db_path));
-    if let Some(first_note) = state.filtered_notes().first() {
-        state.current_file = Some(first_note.file_path.clone());
+    if args.no_mouse {
+        config.mouse_capture = false;
     }
 
+    let mut state = AppState::new(&config);
     let theme = Theme::default();
-    let mut guard = TerminalGuard::enter().map_err(|e| e.to_string())?;
+    let mut guard = TerminalGuard::enter(config.mouse_capture).map_err(|e| e.to_string())?;
 
     let (tx, rx): (Sender<AppEvent>, Receiver<AppEvent>) = mpsc::channel();
 
-    // Start Python backend bridge unless --no-backend
+    // Start Python backend bridge concurrently so heavy ML/agent warmup begins at t=0
     let mut bridge = if args.no_backend {
         state.status_msg = "local mode (--no-backend)".into();
         None
@@ -325,8 +394,13 @@ pub fn run(args: CliArgs) -> Result<(), String> {
         }
     };
 
+    // Load initial vault snapshot off the main thread; bound wait to <=20 ms so
+    // normal vaults render populated on Frame 1 while huge/cold vaults still show instantly.
+    let snapshot_in_flight = Arc::new(AtomicBool::new(false));
+    spawn_snapshot_worker(&config, &tx, &snapshot_in_flight);
+
     // Input + tick thread (paused cleanly whenever external editor runs)
-    let input_tx = tx;
+    let input_tx = tx.clone();
     let input_gate = InputGate::new();
     let thread_gate = Arc::clone(&input_gate);
     let _input_thread = thread::spawn(move || {
@@ -357,12 +431,48 @@ pub fn run(args: CliArgs) -> Result<(), String> {
         }
     });
 
+    let init_deadline = Instant::now() + Duration::from_millis(20);
+    let mut got_initial_snapshot = false;
+    let mut pending_initial_events: Vec<AppEvent> = Vec::new();
+    while let Some(rem) = init_deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(rem) {
+            Ok(AppEvent::Snapshot(snap)) => {
+                apply_loaded_snapshot(&mut state, snap);
+                got_initial_snapshot = true;
+                break;
+            }
+            Ok(AppEvent::Bridge(bev)) => {
+                state.apply_bridge_event(bev);
+            }
+            Ok(AppEvent::BridgeExited(_)) => {
+                state.bridge_ready = false;
+                state.thinking = false;
+                bridge = None;
+            }
+            Ok(AppEvent::Tick) => {}
+            Ok(other @ AppEvent::Input(_)) => {
+                pending_initial_events.push(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    if !got_initial_snapshot && state.status_msg == "ready" {
+        state.status_msg = "loading vault...".into();
+    }
+    for pending in pending_initial_events {
+        let _ = tx.send(pending);
+    }
+
     let mut last_refresh = Instant::now();
+    let mut latest_hit_map = UiHitMap::default();
 
     loop {
         guard
             .terminal
-            .draw(|f| render(f, &state, &theme))
+            .draw(|f| {
+                latest_hit_map = render_with_hits(f, &state, &theme);
+            })
             .map_err(|e| e.to_string())?;
 
         let Ok(ev) = rx.recv() else {
@@ -376,8 +486,15 @@ pub fn run(args: CliArgs) -> Result<(), String> {
                     effects.extend(state.handle_key(key, today_date()));
                 }
             }
+            AppEvent::Input(Event::Mouse(mouse)) => {
+                effects.extend(state.handle_mouse(mouse, &latest_hit_map, today_date()));
+            }
             AppEvent::Input(Event::Resize(_, _)) => {}
             AppEvent::Input(_) => {}
+            AppEvent::Snapshot(snap) => {
+                apply_loaded_snapshot(&mut state, snap);
+                last_refresh = Instant::now();
+            }
             AppEvent::Bridge(bev) => {
                 let needs_reload = matches!(
                     bev,
@@ -396,9 +513,9 @@ pub fn run(args: CliArgs) -> Result<(), String> {
                 bridge = None;
             }
             AppEvent::Tick => {
-                // Drain queued key/bridge events before redrawing, and refresh periodically
+                // Periodic refresh runs off the UI thread so scrolling/typing never stalls
                 if last_refresh.elapsed() >= Duration::from_secs(5) {
-                    state.apply_snapshot(load_snapshot(&config.active_folder, &config.db_path));
+                    spawn_snapshot_worker(&config, &tx, &snapshot_in_flight);
                     last_refresh = Instant::now();
                 }
             }
@@ -409,6 +526,13 @@ pub fn run(args: CliArgs) -> Result<(), String> {
             match queued {
                 AppEvent::Input(Event::Key(key)) if is_press_key(&key) => {
                     effects.extend(state.handle_key(key, today_date()));
+                }
+                AppEvent::Input(Event::Mouse(mouse)) => {
+                    effects.extend(state.handle_mouse(mouse, &latest_hit_map, today_date()));
+                }
+                AppEvent::Snapshot(snap) => {
+                    apply_loaded_snapshot(&mut state, snap);
+                    last_refresh = Instant::now();
                 }
                 AppEvent::Bridge(bev) => {
                     let needs_reload = matches!(
@@ -455,6 +579,7 @@ pub fn run(args: CliArgs) -> Result<(), String> {
         }
     }
 
+    drop(guard);
     Ok(())
 }
 
@@ -512,6 +637,13 @@ fn process_effects(
             AppEffect::Quit => return true,
             AppEffect::ReloadVault => {
                 need_reload = true;
+            }
+            AppEffect::SetMouseCapture(enabled) => {
+                if let Some(g) = guard.as_deref_mut()
+                    && let Err(e) = g.set_mouse(enabled)
+                {
+                    state.status_msg = format!("mouse toggle failed: {e}");
+                }
             }
             AppEffect::CopyToClipboard(text) => match copy_to_clipboard(&text) {
                 Ok(method) => state.status_msg = format!("copied ({method})"),
@@ -802,6 +934,7 @@ mod tests {
             todoist_enabled: false,
             llm_label: "local".into(),
             has_llm_key: false,
+            mouse_capture: true,
         }
     }
 
@@ -842,14 +975,16 @@ mod tests {
 
     #[test]
     fn cli_args_parse_flags_and_reject_unknown() {
-        let ok = CliArgs::parse(["--no-api", "--with-api"]).unwrap();
+        let ok = CliArgs::parse(["--no-api", "--with-api", "--no-mouse"]).unwrap();
         assert!(ok.no_api);
         assert!(ok.with_api);
+        assert!(ok.no_mouse);
         assert!(!ok.no_backend);
 
         let offline = CliArgs::parse(["--no-backend"]).unwrap();
         assert!(offline.no_backend);
         assert!(offline.no_api);
+        assert!(!offline.no_mouse);
 
         let help = CliArgs::parse(["--help"]).unwrap();
         assert!(help.show_help);
@@ -975,5 +1110,60 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn apply_loaded_snapshot_sets_default_file_and_clears_loading_status() {
+        let dir = tempdir().unwrap();
+        let cfg = test_config(dir.path());
+        let mut st = AppState::new(&cfg);
+        st.status_msg = "loading vault...".into();
+
+        let snap = crate::data::VaultSnapshot {
+            notes: vec![crate::data::NoteEntry {
+                filename: "today.md".into(),
+                file_path: "journals/today.md".into(),
+                scope: crate::data::NoteScope::Journals,
+                title: "Today".into(),
+                content: "# Today\n".into(),
+                modified_epoch: 100,
+                tags: vec![],
+            }],
+            tasks: vec![],
+            tags: vec![],
+        };
+
+        apply_loaded_snapshot(&mut st, snap);
+        assert_eq!(st.current_file.as_deref(), Some("journals/today.md"));
+        assert_eq!(st.status_msg, "ready");
+
+        st.current_file = Some("pages/custom.md".into());
+        st.status_msg = "bridge ready".into();
+        apply_loaded_snapshot(&mut st, crate::data::VaultSnapshot::default());
+        assert_eq!(st.current_file.as_deref(), Some("pages/custom.md"));
+        assert_eq!(st.status_msg, "bridge ready");
+    }
+
+    #[test]
+    fn spawn_snapshot_worker_delivers_snapshot_and_resets_in_flight_flag() {
+        let dir = tempdir().unwrap();
+        let pages = dir.path().join("pages");
+        std::fs::create_dir_all(&pages).unwrap();
+        std::fs::write(pages.join("hello.md"), "# Hello\n\nBody #fast\n").unwrap();
+
+        let cfg = test_config(dir.path());
+        let (tx, rx) = mpsc::channel();
+        let in_flight = Arc::new(AtomicBool::new(false));
+
+        spawn_snapshot_worker(&cfg, &tx, &in_flight);
+        let ev = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        match ev {
+            AppEvent::Snapshot(snap) => {
+                assert_eq!(snap.notes.len(), 1);
+                assert_eq!(snap.notes[0].title, "Hello");
+                assert!(!in_flight.load(Ordering::Acquire));
+            }
+            other => panic!("expected AppEvent::Snapshot, got {other:?}"),
+        }
     }
 }

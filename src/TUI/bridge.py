@@ -30,21 +30,54 @@ def emit_event(payload: dict[str, Any]) -> None:
     _PROTOCOL_OUT.flush()
 
 
+def _build_agent_sync():
+    from src.agent import PersonalManagerAgent
+
+    return PersonalManagerAgent()
+
+
 class BridgeRuntime:
     """Dispatches NDJSON commands to LARPer services and streams events back."""
 
-    def __init__(self, *, start_agent: bool = True):
+    def __init__(
+        self,
+        *,
+        start_agent: bool = True,
+        db_task: asyncio.Task | None = None,
+    ):
         self._agent = None
+        self._agent_task: asyncio.Task | None = None
+        self._db_task = db_task
         if start_agent:
-            from src.agent import PersonalManagerAgent
+            self._agent = _build_agent_sync()
 
-            self._agent = PersonalManagerAgent()
+    def start_agent_warmup(self) -> asyncio.Task | None:
+        if self._agent is not None:
+            return None
+        if self._agent_task is None:
+            from main import run_in_daemon_thread
 
-    def _get_agent(self):
-        if self._agent is None:
-            from src.agent import PersonalManagerAgent
+            async def _warm():
+                agent = await run_in_daemon_thread(_build_agent_sync)
+                self._agent = agent
+                return agent
 
-            self._agent = PersonalManagerAgent()
+            self._agent_task = asyncio.create_task(_warm(), name="agent-warmup")
+        return self._agent_task
+
+    async def _await_db(self) -> None:
+        if self._db_task is not None:
+            await self._db_task
+
+    async def _ensure_agent(self):
+        if self._agent is not None:
+            return self._agent
+        if self._agent_task is not None:
+            self._agent = await self._agent_task
+            return self._agent
+        from main import run_in_daemon_thread
+
+        self._agent = await run_in_daemon_thread(_build_agent_sync)
         return self._agent
 
     async def handle_request(self, req: dict[str, Any]) -> bool:
@@ -117,8 +150,10 @@ class BridgeRuntime:
         if not query:
             return
         emit_event({"event": "agent_thinking"})
-        agent = self._get_agent()
+        await self._await_db()
+        agent = await self._ensure_agent()
         streamed = False
+        streamed_tools = False
 
         async def _on_chunk(chunk: str) -> None:
             nonlocal streamed
@@ -126,8 +161,28 @@ class BridgeRuntime:
                 streamed = True
                 emit_event({"event": "agent_chunk", "text": chunk})
 
+        async def _on_tool(phase: str, tool_name: str, ok: bool | None) -> None:
+            nonlocal streamed_tools
+            streamed_tools = True
+            if phase == "call":
+                emit_event({"event": "agent_tool_call", "tool": str(tool_name or "?")})
+            elif phase == "result":
+                emit_event(
+                    {
+                        "event": "agent_tool_result",
+                        "tool": str(tool_name or "?"),
+                        "ok": bool(ok) if ok is not None else True,
+                    }
+                )
+
         try:
-            result = await agent.run(query, stream_callback=_on_chunk)
+            import inspect
+
+            sig = inspect.signature(agent.run)
+            kwargs: dict[str, Any] = {"stream_callback": _on_chunk}
+            if "tool_callback" in sig.parameters:
+                kwargs["tool_callback"] = _on_tool
+            result = await agent.run(query, **kwargs)
         except Exception as exc:
             emit_event({"event": "error", "message": f"agent error: {exc}"})
             return
@@ -136,14 +191,16 @@ class BridgeRuntime:
         for tc in getattr(result, "tool_calls", None) or []:
             name = str(tc.get("tool") or "?")
             tool_names.append(name)
-            emit_event({"event": "agent_tool_call", "tool": name})
-            emit_event({"event": "agent_tool_result", "tool": name, "ok": True})
+            if not streamed_tools:
+                emit_event({"event": "agent_tool_call", "tool": name})
+                emit_event({"event": "agent_tool_result", "tool": name, "ok": True})
 
         action = result.action
         reply = result.reply or ""
         if not streamed and reply:
             emit_event({"event": "agent_chunk", "text": reply})
 
+        references = list(getattr(result, "references", None) or [])
         emit_event(
             {
                 "event": "agent_done",
@@ -154,6 +211,7 @@ class BridgeRuntime:
                 "action_time": action.time,
                 "action_tags": list(action.tags or []),
                 "tool_calls": tool_names,
+                "references": references,
             }
         )
 
@@ -162,6 +220,7 @@ class BridgeRuntime:
             emit_event({"event": "search_results", "query": query, "results": []})
             return
         try:
+            await self._await_db()
             from src.rag.search_tools import fzf_search, hybrid_search
 
             raw = await fzf_search(query, limit)
@@ -193,6 +252,7 @@ class BridgeRuntime:
             emit_event({"event": "error", "message": f"search error: {exc}"})
 
     async def _handle_task_create(self, req: dict[str, Any]) -> None:
+        await self._await_db()
         from src.services.tasks_service import create_task
 
         try:
@@ -219,6 +279,7 @@ class BridgeRuntime:
             )
 
     async def _handle_task_update(self, req: dict[str, Any]) -> None:
+        await self._await_db()
         from src.services.tasks_service import update_task
 
         task_id = int(req.get("id") or 0)
@@ -259,6 +320,7 @@ class BridgeRuntime:
             )
 
     async def _handle_task_delete(self, req: dict[str, Any]) -> None:
+        await self._await_db()
         from src.services.tasks_service import delete_task
 
         task_id = int(req.get("id") or 0)
@@ -279,6 +341,7 @@ class BridgeRuntime:
             )
 
     async def _handle_note_delete(self, req: dict[str, Any]) -> None:
+        await self._await_db()
         from src.services.notes_service import delete_note_by_path
 
         fp = (req.get("file_path") or "").strip()
@@ -306,6 +369,7 @@ class BridgeRuntime:
             )
 
     async def _handle_note_parse(self, req: dict[str, Any]) -> None:
+        await self._await_db()
         from src.services.notes_service import parse_and_persist_note
         from src.services.workspace import find_note_path
 
@@ -355,34 +419,13 @@ async def _watch_ui_queue() -> None:
 async def _run_bridge(*, with_api: bool | None = None) -> None:
     from config import settings
     from main import _start_api_server, _start_parser_worker, _start_preload
-    from src.core.watchdog import start_watchdog
     from src.ingestion.db import init_db
-    from src.ingestion.sync_worker import sync_worker
-    from src.ingestion.worker import ingestion_worker
 
-    await init_db()
+    db_task = asyncio.create_task(init_db(), name="init-db")
+    runtime = BridgeRuntime(start_agent=False, db_task=db_task)
 
-    bg_tasks = [
-        asyncio.create_task(start_watchdog(), name="watchdog"),
-        asyncio.create_task(ingestion_worker(), name="ingestion"),
-        asyncio.create_task(sync_worker(), name="todoist-sync"),
-        asyncio.create_task(_start_parser_worker(), name="parser"),
-        asyncio.create_task(_start_preload(), name="preload"),
-        asyncio.create_task(_watch_ui_queue(), name="ui-queue-watch"),
-    ]
-
-    enable_api = (
-        with_api if with_api is not None else bool(getattr(settings, "API_ENABLED", True))
-    )
-    if enable_api:
-        bg_tasks.append(
-            asyncio.create_task(
-                _start_api_server(settings.API_HOST, settings.API_PORT),
-                name="companion-api",
-            )
-        )
-
-    runtime = BridgeRuntime(start_agent=True)
+    # Emit ready immediately so the TUI telemetry badge updates without waiting
+    # on DB migration, agent LLM SDK imports, FAISS index loading, or ML weights.
     await runtime.handle_request({"op": "ping"})
 
     loop = asyncio.get_running_loop()
@@ -397,6 +440,50 @@ async def _run_bridge(*, with_api: bool | None = None) -> None:
 
     reader_thread = threading.Thread(target=_stdin_reader, daemon=True)
     reader_thread.start()
+
+    async def _after_db(coro_fn, *args):
+        await db_task
+        await coro_fn(*args)
+
+    async def _start_watchdog_bg():
+        from src.core.watchdog import start_watchdog
+
+        await start_watchdog()
+
+    async def _start_ingestion_bg():
+        from src.ingestion.worker import ingestion_worker
+
+        await db_task
+        await ingestion_worker()
+
+    async def _start_sync_bg():
+        from src.ingestion.sync_worker import sync_worker
+
+        await db_task
+        await sync_worker()
+
+    bg_tasks = [
+        db_task,
+        asyncio.create_task(_start_watchdog_bg(), name="watchdog"),
+        asyncio.create_task(_start_ingestion_bg(), name="ingestion"),
+        asyncio.create_task(_start_sync_bg(), name="todoist-sync"),
+        asyncio.create_task(_after_db(_start_parser_worker), name="parser"),
+        asyncio.create_task(_start_preload(), name="preload"),
+        asyncio.create_task(_watch_ui_queue(), name="ui-queue-watch"),
+    ]
+    if (agent_task := runtime.start_agent_warmup()) is not None:
+        bg_tasks.append(agent_task)
+
+    enable_api = (
+        with_api if with_api is not None else bool(getattr(settings, "API_ENABLED", True))
+    )
+    if enable_api:
+        bg_tasks.append(
+            asyncio.create_task(
+                _after_db(_start_api_server, settings.API_HOST, settings.API_PORT),
+                name="companion-api",
+            )
+        )
 
     try:
         while True:

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sys
+import threading
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -10,21 +11,35 @@ tui_path = Path(__file__).parent / "src" / "TUI"
 if str(tui_path) not in sys.path:
     sys.path.insert(0, str(tui_path))
 
-# ---------------------------------------------------------------------------
-# Lightweight imports only — heavy NLP/ML libs are deferred to background tasks
-# ---------------------------------------------------------------------------
-from src.ingestion.db import init_db          # pure aiosqlite, fast
-from src.core.watchdog import start_watchdog  # watchdog observer, fast
-from src.ingestion.worker import ingestion_worker
-from src.ingestion.sync_worker import sync_worker
-from src.TUI.app import DevWorkspaceApp
-
-# NOTE: parser_worker and _preload_vector_db are intentionally NOT imported at
-# the top level. Both drag in sentence-transformers + faiss which spend ~1-2 s
-# at import time even before any model weights load. We import them inside
-# background coroutines so that cost is paid off the critical path.
+# NOTE: Keep module top-level strictly limited to Python stdlib imports so that:
+#   1. `python main.py` hands off to `larper-tui` in ~15 ms instead of importing
+#      Textual + Pydantic + Watchdog + aiosqlite first (~3.1 s).
+#   2. `src/TUI/bridge.py` importing helpers from `main` never drags in Textual.
 
 logger = logging.getLogger(__name__)
+
+
+async def run_in_daemon_thread(fn, *args):
+    """Run a blocking callable in a daemon thread so process exit never stalls."""
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+
+    def _worker() -> None:
+        try:
+            res = fn(*args)
+        except BaseException as exc:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(
+                    lambda: fut.done() or fut.set_exception(exc)
+                )
+        else:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(
+                    lambda: fut.done() or fut.set_result(res)
+                )
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return await fut
 
 
 # ---------------------------------------------------------------------------
@@ -39,38 +54,46 @@ async def _start_parser_worker() -> None:
 
 async def _start_preload() -> None:
     """
-    Warm up the embedding model and FAISS index entirely off the event loop.
-    SentenceTransformer.encode() is pure CPU — running it in an executor
-    prevents it from blocking the TUI's asyncio event loop.
+    Warm up the embedding model, flat FAISS index, and hierarchical FAISS indexes
+    in a daemon thread so the first view renders immediately and shutdown never blocks.
     """
-    loop = asyncio.get_running_loop()
     try:
-        # run_in_executor offloads to a ThreadPoolExecutor thread, freeing the
-        # event loop to keep the TUI responsive while weights load.
-        await loop.run_in_executor(None, _blocking_preload)
-        logger.info("Vector DB preload complete.")
+        from src.rag.vector_db import preload_all_rag_sync
+
+        await run_in_daemon_thread(preload_all_rag_sync)
+        logger.info("Vector DB & embedding model preload complete.")
+    except asyncio.CancelledError:
+        raise
     except Exception:
         logger.exception("Vector DB preload failed — RAG will initialise lazily on first use.")
-
-
-def _blocking_preload() -> None:
-    """Pure-blocking model + index warm-up (runs in executor thread)."""
-    from src.rag import _preload_vector_db  # deferred heavy import
-    import asyncio as _asyncio
-    # _preload_vector_db is itself async (calls run_in_executor internally),
-    # so we spin up a fresh event loop inside this executor thread.
-    _asyncio.run(_preload_vector_db())
 
 
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def _build_api_server(host: str, port: int):
+    """Import FastAPI/uvicorn and construct Server off the event loop."""
+    import uvicorn
+    from src.api.app import create_app
+
+    api_app = create_app(enable_workers=False)
+    config = uvicorn.Config(
+        api_app,
+        host=host,
+        port=port,
+        log_level="info",
+        access_log=True,
+        log_config=None,
+    )
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None
+    return server
+
+
 async def _start_api_server(host: str, port: int) -> None:
     """Run FastAPI/uvicorn alongside the TUI without starting duplicate workers."""
     import socket
-    import uvicorn
-    from src.api.app import create_app
 
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -87,17 +110,7 @@ async def _start_api_server(host: str, port: int) -> None:
     finally:
         probe.close()
 
-    api_app = create_app(enable_workers=False)
-    config = uvicorn.Config(
-        api_app,
-        host=host,
-        port=port,
-        log_level="info",
-        access_log=True,
-        log_config=None,
-    )
-    server = uvicorn.Server(config)
-    server.install_signal_handlers = lambda: None
+    server = await run_in_daemon_thread(_build_api_server, host, port)
     try:
         await server.serve()
     except SystemExit as exc:
@@ -106,41 +119,43 @@ async def _start_api_server(host: str, port: int) -> None:
 
 async def async_main(*, with_api: bool | None = None) -> None:
     from config import settings
+    from src.core.watchdog import start_watchdog
+    from src.ingestion.db import init_db
+    from src.ingestion.sync_worker import sync_worker
+    from src.ingestion.worker import ingestion_worker
+    from src.TUI.app import DevWorkspaceApp
 
     # ------------------------------------------------------------------
-    # 1. DB init — fast (just CREATE TABLE IF NOT EXISTS + indices).
-    #    Keep this before the TUI so workers have a schema to write to,
-    #    but it completes in <50 ms on a warm FS so startup is not blocked.
+    # 1. Run DB schema init concurrently while launching the UI;
+    #    workers/API wait on init_task before touching SQLite.
     # ------------------------------------------------------------------
-    await init_db()
+    init_task = asyncio.create_task(init_db(), name="init-db")
+
+    async def _after_db(coro_fn, *args):
+        await init_task
+        await coro_fn(*args)
 
     # ------------------------------------------------------------------
-    # 2. Lightweight workers — start immediately, no heavy imports needed.
+    # 2. Background workers (lightweight + heavy NLP warmup off critical path)
     # ------------------------------------------------------------------
-    watchdog_task  = asyncio.create_task(start_watchdog(),   name="watchdog")
-    ingestion_task = asyncio.create_task(ingestion_worker(), name="ingestion")  # event_queue → processor → parser_queue
-    sync_task = asyncio.create_task(sync_worker(), name="todoist-sync")
-    # ------------------------------------------------------------------
-    # 3. Heavy NLP workers — started as tasks so their deferred imports
-    #    and model loading happen concurrently with the TUI rendering,
-    #    not before it. The parser_queue will buffer events until
-    #    parser_worker is ready to consume them.
-    # ------------------------------------------------------------------
-    parser_task  = asyncio.create_task(_start_parser_worker(), name="parser")
-    preload_task = asyncio.create_task(_start_preload(),        name="preload")
+    watchdog_task = asyncio.create_task(start_watchdog(), name="watchdog")
+    ingestion_task = asyncio.create_task(_after_db(ingestion_worker), name="ingestion")
+    sync_task = asyncio.create_task(_after_db(sync_worker), name="todoist-sync")
+    parser_task = asyncio.create_task(_after_db(_start_parser_worker), name="parser")
+    preload_task = asyncio.create_task(_start_preload(), name="preload")
 
-    bg_tasks = [watchdog_task, ingestion_task, sync_task, parser_task, preload_task]
+    bg_tasks = [init_task, watchdog_task, ingestion_task, sync_task, parser_task, preload_task]
     enable_api = with_api if with_api is not None else getattr(settings, "API_ENABLED", True)
     if enable_api:
         bg_tasks.append(
             asyncio.create_task(
-                _start_api_server(settings.API_HOST, settings.API_PORT),
+                _after_db(_start_api_server, settings.API_HOST, settings.API_PORT),
                 name="companion-api",
             )
         )
 
     # ------------------------------------------------------------------
-    # 4. TUI — launches immediately; NLP warms up in the background.
+    # 3. Legacy Textual TUI — launches immediately; NLP warms up in background.
     # ------------------------------------------------------------------
     app = DevWorkspaceApp(ansi_color=True)
 

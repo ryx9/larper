@@ -86,6 +86,8 @@ pub enum BridgeEvent {
         action_tags: Vec<String>,
         #[serde(default)]
         tool_calls: Vec<String>,
+        #[serde(default)]
+        references: Vec<String>,
     },
     SearchResults {
         query: String,
@@ -194,7 +196,7 @@ mod tests {
             })
         );
 
-        let done_json = r#"{"event":"agent_done","reply":"done","intent":"task","action_text":"Buy milk","action_date":"2026-12-18","action_tags":["errand"]}"#;
+        let done_json = r#"{"event":"agent_done","reply":"done","intent":"task","action_text":"Buy milk","action_date":"2026-12-18","action_tags":["errand"],"references":["journals/2026-12-18.md"]}"#;
         assert_eq!(
             parse_event_line(done_json),
             Some(BridgeEvent::AgentDone {
@@ -205,6 +207,7 @@ mod tests {
                 action_time: None,
                 action_tags: vec!["errand".into()],
                 tool_calls: vec![],
+                references: vec!["journals/2026-12-18.md".into()],
             })
         );
     }

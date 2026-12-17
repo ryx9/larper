@@ -14,6 +14,7 @@ pub struct Config {
     pub todoist_enabled: bool,
     pub llm_label: String,
     pub has_llm_key: bool,
+    pub mouse_capture: bool,
 }
 
 impl Config {
@@ -70,6 +71,7 @@ impl Config {
         let todoist_enabled = get("TODOIST_ENABLED")
             .map(|v| parse_bool(&v))
             .unwrap_or(false);
+        let mouse_capture = get("LARPER_MOUSE").map(|v| parse_bool(&v)).unwrap_or(true);
 
         let has_anthropic = get("ANTHROPIC_API_KEY")
             .map(|s| !s.trim().is_empty())
@@ -101,6 +103,7 @@ impl Config {
             todoist_enabled,
             llm_label,
             has_llm_key,
+            mouse_capture,
         }
     }
 
@@ -310,6 +313,13 @@ MALFORMED_LINE
         assert!(cfg.todoist_enabled);
         assert!(cfg.has_llm_key);
         assert_eq!(cfg.llm_label, "gemini");
+        assert!(cfg.mouse_capture);
+
+        let cfg_no_mouse = Config::from_sources(root, &dotenv, |k| match k {
+            "LARPER_MOUSE" => Some("false".into()),
+            _ => None,
+        });
+        assert!(!cfg_no_mouse.mouse_capture);
     }
 
     #[test]

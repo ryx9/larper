@@ -220,6 +220,7 @@ fn base_state(today: NaiveDate) -> AppState {
         todoist_enabled: true,
         llm_label: "claude".into(),
         has_llm_key: true,
+        mouse_capture: true,
     };
     let mut st = AppState::new_with_today(&cfg, today);
     st.apply_snapshot(sample_snapshot());
@@ -572,6 +573,10 @@ Logged findings in journals/2026-12-17.md."
         action_time: None,
         action_tags: Vec::new(),
         tool_calls: vec!["list_tasks".into(), "hybrid_search".into()],
+        references: vec![
+            "journals/2026-12-17.md".into(),
+            "pages/architecture.md".into(),
+        ],
     });
     state.referenced_notes = vec![
         "journals/2026-12-17.md".into(),
@@ -639,6 +644,7 @@ fn main() {
             role: ChatRole::You,
             timestamp: "13:05".into(),
             text: "what needs attention today?".into(),
+            references: Vec::new(),
         },
         ChatMessage {
             role: ChatRole::Agent,
@@ -651,6 +657,7 @@ You have **1 overdue** and **2 due today**:
 
 Logged findings in journals/2026-12-17.md."
                 .into(),
+            references: vec!["journals/2026-12-17.md".into()],
         },
     ];
     agent_state.live_tools = vec![

@@ -110,13 +110,16 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<NoteEntry>) {
         return;
     };
     for entry in rd.flatten() {
-        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         if name_str.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        let path = entry.path();
+        if ft.is_dir() {
             // Skip known non-vault directories at project root
             if dir == root
                 && matches!(
@@ -129,11 +132,19 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<NoteEntry>) {
                         | "scripts"
                         | "node_modules"
                         | "vector_db"
+                        | "target"
+                        | "__pycache__"
+                        | "dist"
+                        | "build"
+                        | "venv"
                 )
             {
                 continue;
             }
             collect_markdown_files(root, &path, out);
+            continue;
+        }
+        if !ft.is_file() && !ft.is_symlink() {
             continue;
         }
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -147,7 +158,8 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<NoteEntry>) {
             continue;
         }
         let content = fs::read_to_string(&path).unwrap_or_default();
-        let modified_epoch = fs::metadata(&path)
+        let modified_epoch = entry
+            .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())

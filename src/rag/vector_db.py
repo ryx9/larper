@@ -233,15 +233,20 @@ class VectorDB:
 
 
 # ---------------------------------------------------------------------------
-# Singleton (lazy-loaded)
+# Singleton (lazy-loaded, thread-safe)
 # ---------------------------------------------------------------------------
 
+import threading as _threading
+
 _vector_db: Optional[VectorDB] = None
+_vector_db_lock = _threading.Lock()
 
 def _get_vector_db() -> VectorDB:
     global _vector_db
     if _vector_db is None:
-        _vector_db = VectorDB()
+        with _vector_db_lock:
+            if _vector_db is None:
+                _vector_db = VectorDB()
     return _vector_db
 
 class _LazyVectorDB:
@@ -254,10 +259,19 @@ vector_db = _LazyVectorDB()
 # Async preload
 # ---------------------------------------------------------------------------
 
+def preload_all_rag_sync() -> None:
+    """Blocking warmup of flat FAISS, hierarchical FAISS, and embedding model."""
+    vdb = _get_vector_db()
+    from src.rag.multi_hierarchical import get_hierarchical_db
+
+    get_hierarchical_db()
+    _ = vdb.embedding_model
+
+
 async def _preload_vector_db():
     import asyncio
-    loop = asyncio.get_event_loop()
-    await loop.run_in_executor(None, _get_vector_db)
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, preload_all_rag_sync)
 
 
 # ---------------------------------------------------------------------------

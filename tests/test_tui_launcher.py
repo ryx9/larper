@@ -49,3 +49,21 @@ def test_main_invokes_rust_binary_when_present(monkeypatch: pytest.MonkeyPatch, 
         launcher.main()
     assert exc.value.code == 0
     assert seen == [[str(bin_path), "--no-api"]]
+
+
+def test_main_module_imports_no_heavy_dependencies():
+    import sys
+
+    code = (
+        "import sys, main; "
+        "heavy = [m for m in ('textual', 'google.genai', 'sentence_transformers', 'faiss', 'fastapi', 'uvicorn', 'pydantic_settings') if m in sys.modules]; "
+        "assert not heavy, f'unexpected heavy imports: {heavy}'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(Path(launcher.__file__).resolve().parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout

@@ -24,6 +24,7 @@ class _DummyResult:
     action: _DummyAction
     reply: str
     tool_calls: list[dict] = field(default_factory=list)
+    references: list[str] = field(default_factory=list)
 
 
 @pytest.mark.asyncio
@@ -84,7 +85,10 @@ async def test_bridge_ask_streams_chunks_and_done(monkeypatch):
     monkeypatch.setattr(bridge, "emit_event", lambda payload: captured.append(payload))
 
     class _FakeAgent:
-        async def run(self, query: str, stream_callback=None):
+        async def run(self, query: str, stream_callback=None, tool_callback=None):
+            if tool_callback:
+                await tool_callback("call", "search_notes", None)
+                await tool_callback("result", "search_notes", True)
             if stream_callback:
                 await stream_callback("Hello ")
                 await stream_callback("world")
@@ -92,6 +96,7 @@ async def test_bridge_ask_streams_chunks_and_done(monkeypatch):
                 action=_DummyAction(intent="chat", text=query),
                 reply="Hello world",
                 tool_calls=[{"tool": "search_notes", "args": {"query": query}}],
+                references=["pages/architecture.md"],
             )
 
     rt = bridge.BridgeRuntime(start_agent=False)
@@ -101,10 +106,52 @@ async def test_bridge_ask_streams_chunks_and_done(monkeypatch):
     events = [e["event"] for e in captured]
     assert events == [
         "agent_thinking",
-        "agent_chunk",
-        "agent_chunk",
         "agent_tool_call",
         "agent_tool_result",
+        "agent_chunk",
+        "agent_chunk",
         "agent_done",
     ]
-    assert json.loads(json.dumps(captured[-1]))["reply"] == "Hello world"
+    done = json.loads(json.dumps(captured[-1]))
+    assert done["reply"] == "Hello world"
+    assert done["references"] == ["pages/architecture.md"]
+
+
+@pytest.mark.asyncio
+async def test_bridge_background_agent_warmup_and_db_barrier(monkeypatch):
+    import asyncio
+
+    captured: list[dict] = []
+    monkeypatch.setattr(bridge, "emit_event", lambda payload: captured.append(payload))
+
+    db_ran = False
+
+    async def fake_init_db():
+        nonlocal db_ran
+        await asyncio.sleep(0.02)
+        db_ran = True
+
+    class _WarmAgent:
+        async def run(self, query: str, stream_callback=None):
+            return _DummyResult(
+                action=_DummyAction(intent="chat", text=query),
+                reply=f"warm:{query}",
+            )
+
+    monkeypatch.setattr(bridge, "_build_agent_sync", lambda: _WarmAgent())
+
+    db_task = asyncio.create_task(fake_init_db())
+    rt = bridge.BridgeRuntime(start_agent=False, db_task=db_task)
+    warm_task = rt.start_agent_warmup()
+    assert warm_task is not None
+
+    # Ready ping succeeds immediately before DB init finishes
+    assert await rt.handle_request({"op": "ping"}) is True
+    assert captured[-1]["event"] == "ready"
+    assert not db_ran
+
+    # Ask awaits both DB task and warmed agent cleanly
+    assert await rt.handle_request({"op": "ask", "query": "status"}) is True
+    assert db_ran
+    assert captured[-1]["event"] == "agent_done"
+    assert captured[-1]["reply"] == "warm:status"

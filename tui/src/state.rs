@@ -8,7 +8,8 @@ use crate::fuzzy::{extract_snippet, rank_indices};
 use crate::markdown::{clean_tags, extract_note_links};
 use crate::protocol::{BridgeEvent, BridgeRequest, SearchHit};
 use chrono::{Duration, Local, NaiveDate};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +117,31 @@ pub struct ChatMessage {
     pub role: ChatRole,
     pub timestamp: String,
     pub text: String,
+    pub references: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitAction {
+    FocusPane(FocusPane),
+    SelectScope(NoteScope),
+    SelectTaskFilter(TaskFilter),
+    SelectView(MainView),
+    SelectNoteRow(usize),
+    SelectTaskRow(usize),
+    ToggleTaskRow(usize),
+    SelectChatMsg(usize),
+    CopyChatMsg(usize),
+    ToggleMouse,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UiHitMap {
+    pub notes_area: Rect,
+    pub tasks_area: Rect,
+    pub workspace_area: Rect,
+    pub prompt_area: Rect,
+    pub actions: Vec<(Rect, HitAction)>,
+    pub ref_links: Vec<(Rect, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,6 +382,7 @@ pub enum AppEffect {
         tags: Vec<String>,
     },
     CopyToClipboard(String),
+    SetMouseCapture(bool),
     ReloadVault,
 }
 
@@ -380,6 +407,7 @@ pub struct AppState {
     pub status_msg: String,
     pub current_file: Option<String>,
     pub g_prefix: bool,
+    pub mouse_capture: bool,
 
     // Runtime telemetry
     pub llm_label: String,
@@ -403,9 +431,11 @@ pub struct AppState {
     // Chat state
     pub chat: Vec<ChatMessage>,
     pub streaming_reply_idx: Option<usize>,
+    pub chat_selected_msg: Option<usize>,
     pub live_tools: Vec<ToolTrace>,
     pub thinking: bool,
     pub referenced_notes: Vec<String>,
+    pub selected_ref: usize,
 
     // Modals
     pub task_modal: Option<TaskModalState>,
@@ -441,6 +471,7 @@ impl AppState {
             status_msg: "ready".into(),
             current_file: None,
             g_prefix: false,
+            mouse_capture: config.mouse_capture,
             llm_label: config.llm_label.clone(),
             has_llm_key: config.has_llm_key,
             api_running: config.api_enabled,
@@ -456,9 +487,11 @@ impl AppState {
             cal_focus_tasks: false,
             chat: Vec::new(),
             streaming_reply_idx: None,
+            chat_selected_msg: None,
             live_tools: Vec::new(),
             thinking: false,
             referenced_notes: Vec::new(),
+            selected_ref: 0,
             task_modal: None,
             search_modal: None,
             new_note_modal: None,
@@ -638,7 +671,9 @@ impl AppState {
                 }
                 FocusPane::Prompt => "i:insert  h:notes  k:workspace  /:search  ?:keys",
                 FocusPane::Workspace => match self.main_view {
-                    MainView::Agent => "v:view  y:copy  o:open-ref  j/k:scroll  i:ask",
+                    MainView::Agent => {
+                        "[/]:msg  y/Y:copy  <-/->:ref  p:prev  o:nvim  M:mouse  i:ask"
+                    }
                     MainView::Preview => "j/k:scroll  enter:nvim  v:view  i:ask",
                     MainView::Calendar => {
                         "hjkl:day  [/]:month  t:today  tab:tasks  a:add  e:edit  x:done"
@@ -799,6 +834,9 @@ impl AppState {
                 self.main_view = MainView::Tags;
                 self.focus = FocusPane::Workspace;
                 return Vec::new();
+            }
+            KeyCode::Char('M') => {
+                return self.toggle_mouse_capture();
             }
             KeyCode::Char('r') => {
                 self.status_msg = "refreshing…".into();
@@ -985,19 +1023,31 @@ impl AppState {
                     self.chat_scroll_bottom = false;
                     self.chat_scroll_offset = self.chat_scroll_offset.saturating_sub(1);
                 }
+                KeyCode::Char('[') => {
+                    self.step_chat_selection(-1);
+                }
+                KeyCode::Char(']') => {
+                    self.step_chat_selection(1);
+                }
+                KeyCode::Left | KeyCode::Char(',') => {
+                    self.step_selected_ref(-1);
+                }
+                KeyCode::Right | KeyCode::Char('.') => {
+                    self.step_selected_ref(1);
+                }
                 KeyCode::Char('y') | KeyCode::Char('c') => {
-                    if let Some(last) = self
-                        .chat
-                        .iter()
-                        .rev()
-                        .find(|m| m.role == ChatRole::Agent && !m.text.trim().is_empty())
-                    {
-                        self.status_msg = "copied reply".into();
-                        return vec![AppEffect::CopyToClipboard(last.text.clone())];
+                    return self.copy_selected_chat_message();
+                }
+                KeyCode::Char('Y') => {
+                    return self.copy_full_transcript();
+                }
+                KeyCode::Char('p') => {
+                    if let Some(path) = self.current_selected_ref() {
+                        self.preview_note_path(&path);
                     }
                 }
                 KeyCode::Char('o') | KeyCode::Enter => {
-                    if let Some(path) = self.referenced_notes.last().cloned() {
+                    if let Some(path) = self.current_selected_ref() {
                         return vec![AppEffect::OpenEditor(path)];
                     }
                 }
@@ -1361,6 +1411,20 @@ impl AppState {
             "sync" | "refresh" => {
                 self.status_msg = "reloading vault…".into();
                 vec![AppEffect::ReloadVault]
+            }
+            "mouse" => {
+                let target = match arg.to_ascii_lowercase().as_str() {
+                    "on" | "true" | "1" | "enable" => Some(true),
+                    "off" | "false" | "0" | "disable" => Some(false),
+                    "" | "toggle" => Some(!self.mouse_capture),
+                    _ => None,
+                };
+                if let Some(enabled) = target {
+                    self.set_mouse_capture(enabled)
+                } else {
+                    self.status_msg = "usage: :mouse [on|off|toggle]".into();
+                    Vec::new()
+                }
             }
             "help" => {
                 self.mode = InputMode::Help;
@@ -1767,7 +1831,9 @@ impl AppState {
             role: ChatRole::You,
             timestamp: ts,
             text: query.clone(),
+            references: Vec::new(),
         });
+        self.chat_selected_msg = Some(self.chat.len() - 1);
         self.main_view = MainView::Agent;
         self.chat_scroll_bottom = true;
         self.live_tools.clear();
@@ -1828,8 +1894,11 @@ impl AppState {
                         role: ChatRole::Agent,
                         timestamp: ts,
                         text,
+                        references: Vec::new(),
                     });
-                    self.streaming_reply_idx = Some(self.chat.len() - 1);
+                    let idx = self.chat.len() - 1;
+                    self.streaming_reply_idx = Some(idx);
+                    self.chat_selected_msg = Some(idx);
                 }
                 self.chat_scroll_bottom = true;
                 Vec::new()
@@ -1842,17 +1911,18 @@ impl AppState {
                 action_time,
                 action_tags,
                 tool_calls: _,
+                references,
             } => {
                 self.thinking = false;
                 self.live_tools.clear();
-                let final_text = if let Some(idx) = self.streaming_reply_idx.take() {
+                let (msg_idx, final_text) = if let Some(idx) = self.streaming_reply_idx.take() {
                     if let Some(m) = self.chat.get_mut(idx) {
-                        if m.text.is_empty() && !reply.is_empty() {
+                        if !reply.is_empty() && (m.text.is_empty() || m.text != reply) {
                             m.text = reply.clone();
                         }
-                        m.text.clone()
+                        (Some(idx), m.text.clone())
                     } else {
-                        reply.clone()
+                        (None, reply.clone())
                     }
                 } else if !reply.is_empty() {
                     let ts = Local::now().format("%H:%M").to_string();
@@ -1860,16 +1930,34 @@ impl AppState {
                         role: ChatRole::Agent,
                         timestamp: ts,
                         text: reply.clone(),
+                        references: Vec::new(),
                     });
-                    reply.clone()
+                    (Some(self.chat.len() - 1), reply.clone())
                 } else {
-                    String::new()
+                    (None, String::new())
                 };
 
-                for path in extract_note_links(&final_text) {
-                    if !self.referenced_notes.contains(&path) {
-                        self.referenced_notes.push(path);
+                let mut msg_refs: Vec<String> = Vec::new();
+                for raw in references
+                    .into_iter()
+                    .chain(extract_note_links(&final_text))
+                {
+                    let resolved = self.resolve_note_path(&raw);
+                    if !resolved.is_empty() && !msg_refs.contains(&resolved) {
+                        msg_refs.push(resolved.clone());
                     }
+                    if !resolved.is_empty() && !self.referenced_notes.contains(&resolved) {
+                        self.referenced_notes.push(resolved);
+                    }
+                }
+                if let Some(idx) = msg_idx
+                    && let Some(m) = self.chat.get_mut(idx)
+                {
+                    m.references = msg_refs;
+                    self.chat_selected_msg = Some(idx);
+                }
+                if !self.referenced_notes.is_empty() {
+                    self.selected_ref = self.referenced_notes.len() - 1;
                 }
                 self.chat_scroll_bottom = true;
 
@@ -1975,10 +2063,401 @@ impl AppState {
                     role: ChatRole::System,
                     timestamp: ts,
                     text: message,
+                    references: Vec::new(),
                 });
+                self.chat_selected_msg = Some(self.chat.len() - 1);
                 Vec::new()
             }
         }
+    }
+
+    pub fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        hit_map: &UiHitMap,
+        today: NaiveDate,
+    ) -> Vec<AppEffect> {
+        if !self.mouse_capture {
+            return Vec::new();
+        }
+        let (x, y) = (mouse.column, mouse.row);
+
+        match mouse.kind {
+            MouseEventKind::ScrollDown => {
+                if !matches!(self.mode, InputMode::Normal | InputMode::Insert) {
+                    return Vec::new();
+                }
+                if rect_contains(hit_map.notes_area, x, y) {
+                    let len = self.filtered_notes().len();
+                    if len > 0 {
+                        self.note_selected = (self.note_selected + 2).min(len - 1);
+                        self.preview_scroll = 0;
+                        if let Some(n) = self.selected_note() {
+                            self.current_file = Some(n.file_path.clone());
+                        }
+                    }
+                } else if rect_contains(hit_map.tasks_area, x, y) {
+                    let len = self.filtered_tasks(today).len();
+                    if len > 0 {
+                        self.task_selected = (self.task_selected + 2).min(len - 1);
+                    }
+                } else if rect_contains(hit_map.workspace_area, x, y) {
+                    self.scroll_workspace_down(3);
+                }
+                Vec::new()
+            }
+            MouseEventKind::ScrollUp => {
+                if !matches!(self.mode, InputMode::Normal | InputMode::Insert) {
+                    return Vec::new();
+                }
+                if rect_contains(hit_map.notes_area, x, y) {
+                    self.note_selected = self.note_selected.saturating_sub(2);
+                    self.preview_scroll = 0;
+                    if let Some(n) = self.selected_note() {
+                        self.current_file = Some(n.file_path.clone());
+                    }
+                } else if rect_contains(hit_map.tasks_area, x, y) {
+                    self.task_selected = self.task_selected.saturating_sub(2);
+                } else if rect_contains(hit_map.workspace_area, x, y) {
+                    self.scroll_workspace_up(3);
+                }
+                Vec::new()
+            }
+            MouseEventKind::Down(btn @ (MouseButton::Left | MouseButton::Right)) => {
+                if !matches!(self.mode, InputMode::Normal | InputMode::Insert) {
+                    return Vec::new();
+                }
+                if let Some((_, raw_path)) = hit_map
+                    .ref_links
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| rect_contains(*r, x, y))
+                {
+                    let resolved = self.resolve_note_path(raw_path);
+                    if self.mode == InputMode::Insert {
+                        self.mode = InputMode::Normal;
+                    }
+                    if btn == MouseButton::Right || mouse.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        self.current_file = Some(resolved.clone());
+                        self.status_msg = format!("opening {resolved}");
+                        return vec![AppEffect::OpenEditor(resolved)];
+                    }
+                    self.preview_note_path(&resolved);
+                    return Vec::new();
+                }
+
+                if let Some((_, action)) = hit_map
+                    .actions
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| rect_contains(*r, x, y))
+                {
+                    match *action {
+                        HitAction::ToggleMouse => return self.toggle_mouse_capture(),
+                        HitAction::CopyChatMsg(idx) => {
+                            if self.mode == InputMode::Insert {
+                                self.mode = InputMode::Normal;
+                            }
+                            self.focus = FocusPane::Workspace;
+                            self.chat_selected_msg = Some(idx);
+                            return self.copy_chat_message(idx);
+                        }
+                        HitAction::SelectChatMsg(idx) => {
+                            if self.mode == InputMode::Insert {
+                                self.mode = InputMode::Normal;
+                            }
+                            self.focus = FocusPane::Workspace;
+                            self.chat_selected_msg = Some(idx);
+                            if let Some(m) = self.chat.get(idx) {
+                                let who = match m.role {
+                                    ChatRole::You => "you",
+                                    ChatRole::Agent => "agent",
+                                    ChatRole::System => "sys",
+                                };
+                                self.status_msg = format!("selected {who} #{} (y:copy)", idx + 1);
+                            }
+                            return Vec::new();
+                        }
+                        HitAction::SelectScope(scope) => {
+                            self.mode = InputMode::Normal;
+                            self.set_left_focus(FocusPane::Notes);
+                            self.note_scope = scope;
+                            self.note_selected = 0;
+                            self.preview_scroll = 0;
+                            return Vec::new();
+                        }
+                        HitAction::SelectTaskFilter(filter) => {
+                            self.mode = InputMode::Normal;
+                            self.set_left_focus(FocusPane::Tasks);
+                            self.task_filter = filter;
+                            self.task_selected = 0;
+                            return Vec::new();
+                        }
+                        HitAction::SelectView(view) => {
+                            self.mode = InputMode::Normal;
+                            self.focus = FocusPane::Workspace;
+                            self.main_view = view;
+                            return Vec::new();
+                        }
+                        HitAction::SelectNoteRow(idx) => {
+                            self.mode = InputMode::Normal;
+                            self.set_left_focus(FocusPane::Notes);
+                            let len = self.filtered_notes().len();
+                            if idx < len {
+                                self.note_selected = idx;
+                                self.preview_scroll = 0;
+                                if let Some(n) = self.selected_note() {
+                                    let fp = n.file_path.clone();
+                                    self.current_file = Some(fp.clone());
+                                    if btn == MouseButton::Right {
+                                        return vec![AppEffect::OpenEditor(fp)];
+                                    }
+                                }
+                            }
+                            return Vec::new();
+                        }
+                        HitAction::ToggleTaskRow(idx) => {
+                            self.mode = InputMode::Normal;
+                            self.set_left_focus(FocusPane::Tasks);
+                            if let Some(t) = self.filtered_tasks(today).get(idx).copied().cloned() {
+                                self.task_selected = idx;
+                                return self.toggle_task_effects(&t);
+                            }
+                            return Vec::new();
+                        }
+                        HitAction::SelectTaskRow(idx) => {
+                            self.mode = InputMode::Normal;
+                            self.set_left_focus(FocusPane::Tasks);
+                            let len = self.filtered_tasks(today).len();
+                            if idx < len {
+                                self.task_selected = idx;
+                                if btn == MouseButton::Right
+                                    && let Some(t) = self.filtered_tasks(today).get(idx).copied()
+                                    && !t.file_path.is_empty()
+                                {
+                                    return vec![AppEffect::OpenEditor(t.file_path.clone())];
+                                }
+                            }
+                            return Vec::new();
+                        }
+                        HitAction::FocusPane(pane) => {
+                            return self.focus_pane_from_click(pane);
+                        }
+                    }
+                }
+
+                if rect_contains(hit_map.prompt_area, x, y) {
+                    return self.focus_pane_from_click(FocusPane::Prompt);
+                } else if rect_contains(hit_map.notes_area, x, y) {
+                    return self.focus_pane_from_click(FocusPane::Notes);
+                } else if rect_contains(hit_map.tasks_area, x, y) {
+                    return self.focus_pane_from_click(FocusPane::Tasks);
+                } else if rect_contains(hit_map.workspace_area, x, y) {
+                    return self.focus_pane_from_click(FocusPane::Workspace);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn focus_pane_from_click(&mut self, pane: FocusPane) -> Vec<AppEffect> {
+        match pane {
+            FocusPane::Prompt => {
+                self.focus = FocusPane::Prompt;
+                self.mode = InputMode::Insert;
+            }
+            FocusPane::Notes | FocusPane::Tasks => {
+                self.mode = InputMode::Normal;
+                self.set_left_focus(pane);
+            }
+            FocusPane::Workspace => {
+                self.mode = InputMode::Normal;
+                self.focus = FocusPane::Workspace;
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn toggle_mouse_capture(&mut self) -> Vec<AppEffect> {
+        let next = !self.mouse_capture;
+        self.set_mouse_capture(next)
+    }
+
+    pub fn set_mouse_capture(&mut self, enabled: bool) -> Vec<AppEffect> {
+        self.mouse_capture = enabled;
+        self.status_msg = if enabled {
+            "mouse clicks on (M:off for terminal select)".into()
+        } else {
+            "mouse off (terminal select mode; M to re-enable)".into()
+        };
+        vec![AppEffect::SetMouseCapture(enabled)]
+    }
+
+    pub fn resolve_note_path(&self, raw: &str) -> String {
+        let cleaned = raw.trim().trim_start_matches("./").trim_start_matches('/');
+        if cleaned.is_empty() {
+            return String::new();
+        }
+        if let Some(exact) = self
+            .notes
+            .iter()
+            .find(|n| n.file_path.eq_ignore_ascii_case(cleaned))
+        {
+            return exact.file_path.clone();
+        }
+        let target_md = if cleaned.ends_with(".md") {
+            cleaned.to_string()
+        } else {
+            format!("{cleaned}.md")
+        };
+        let suffix = format!("/{target_md}");
+        if let Some(by_suffix) = self.notes.iter().find(|n| {
+            n.file_path.eq_ignore_ascii_case(&target_md)
+                || n.file_path
+                    .to_ascii_lowercase()
+                    .ends_with(&suffix.to_ascii_lowercase())
+                || n.filename.eq_ignore_ascii_case(&target_md)
+        }) {
+            return by_suffix.file_path.clone();
+        }
+        cleaned.to_string()
+    }
+
+    pub fn preview_note_path(&mut self, path: &str) {
+        let resolved = self.resolve_note_path(path);
+        if resolved.is_empty() {
+            return;
+        }
+        if !self.referenced_notes.is_empty()
+            && let Some(r_idx) = self.referenced_notes.iter().position(|r| r == &resolved)
+        {
+            self.selected_ref = r_idx;
+        }
+        if self.note_scope != NoteScope::All {
+            self.note_scope = NoteScope::All;
+        }
+        if !self.note_filter.is_empty() {
+            self.note_filter.clear();
+        }
+        if self.selected_tag_filter.is_some() {
+            self.selected_tag_filter = None;
+        }
+        let notes = self.filtered_notes();
+        if let Some(idx) = notes.iter().position(|n| n.file_path == resolved) {
+            self.note_selected = idx;
+            self.status_msg = format!("preview: {resolved} (e:nvim)");
+        } else {
+            self.status_msg = format!("ref: {resolved} (not in local index; o/right-click:nvim)");
+        }
+        self.current_file = Some(resolved);
+        self.preview_scroll = 0;
+        self.main_view = MainView::Preview;
+        self.focus = FocusPane::Workspace;
+    }
+
+    fn current_selected_ref(&self) -> Option<String> {
+        if self.referenced_notes.is_empty() {
+            return None;
+        }
+        let idx = self.selected_ref.min(self.referenced_notes.len() - 1);
+        self.referenced_notes.get(idx).cloned()
+    }
+
+    fn step_selected_ref(&mut self, delta: isize) {
+        if self.referenced_notes.is_empty() {
+            return;
+        }
+        let len = self.referenced_notes.len() as isize;
+        let cur = self.selected_ref.min(self.referenced_notes.len() - 1) as isize;
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.selected_ref = next;
+        if let Some(path) = self.referenced_notes.get(next) {
+            self.status_msg = format!("ref [{}/{}]: {path} (p:preview o:nvim)", next + 1, len);
+        }
+    }
+
+    fn non_empty_chat_indices(&self) -> Vec<usize> {
+        self.chat
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (!m.text.trim().is_empty()).then_some(i))
+            .collect()
+    }
+
+    fn step_chat_selection(&mut self, delta: isize) {
+        let indices = self.non_empty_chat_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let pos = self
+            .chat_selected_msg
+            .and_then(|cur| indices.iter().position(|&i| i == cur))
+            .unwrap_or(indices.len() - 1);
+        let next_pos = (pos as isize + delta).clamp(0, indices.len() as isize - 1) as usize;
+        let idx = indices[next_pos];
+        self.chat_selected_msg = Some(idx);
+        let who = match self.chat[idx].role {
+            ChatRole::You => "you",
+            ChatRole::Agent => "agent",
+            ChatRole::System => "sys",
+        };
+        self.status_msg = format!("msg {}/{} ({who}, y:copy)", next_pos + 1, indices.len());
+    }
+
+    fn copy_selected_chat_message(&mut self) -> Vec<AppEffect> {
+        if let Some(idx) = self.chat_selected_msg
+            && let Some(m) = self.chat.get(idx)
+            && !m.text.trim().is_empty()
+        {
+            return self.copy_chat_message(idx);
+        }
+        if let Some(idx) = self
+            .chat
+            .iter()
+            .rposition(|m| m.role == ChatRole::Agent && !m.text.trim().is_empty())
+        {
+            return self.copy_chat_message(idx);
+        }
+        Vec::new()
+    }
+
+    pub fn copy_chat_message(&mut self, idx: usize) -> Vec<AppEffect> {
+        let Some(msg) = self.chat.get(idx) else {
+            return Vec::new();
+        };
+        if msg.text.trim().is_empty() {
+            return Vec::new();
+        }
+        let who = match msg.role {
+            ChatRole::You => "prompt",
+            ChatRole::Agent => "reply",
+            ChatRole::System => "sys",
+        };
+        self.status_msg = format!("copied {who} #{}", idx + 1);
+        vec![AppEffect::CopyToClipboard(msg.text.clone())]
+    }
+
+    fn copy_full_transcript(&mut self) -> Vec<AppEffect> {
+        let body: Vec<String> = self
+            .chat
+            .iter()
+            .filter(|m| !m.text.trim().is_empty())
+            .map(|m| {
+                let who = match m.role {
+                    ChatRole::You => "You",
+                    ChatRole::Agent => "Agent",
+                    ChatRole::System => "System",
+                };
+                format!("[{}] {}: {}", m.timestamp, who, m.text)
+            })
+            .collect();
+        if body.is_empty() {
+            return Vec::new();
+        }
+        self.status_msg = format!("copied transcript ({} msgs)", body.len());
+        vec![AppEffect::CopyToClipboard(body.join("\n\n"))]
     }
 
     fn set_left_focus(&mut self, pane: FocusPane) {
@@ -2084,6 +2563,10 @@ impl AppState {
     }
 }
 
+pub fn rect_contains(r: Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x.saturating_add(r.width) && y >= r.y && y < r.y.saturating_add(r.height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2100,6 +2583,7 @@ mod tests {
             todoist_enabled: false,
             llm_label: "claude".into(),
             has_llm_key: true,
+            mouse_capture: true,
         }
     }
 
@@ -2311,6 +2795,7 @@ mod tests {
             action_time: None,
             action_tags: vec!["errand".into()],
             tool_calls: vec![],
+            references: vec![],
         });
         assert_eq!(
             done_eff,
@@ -2383,5 +2868,150 @@ mod tests {
         st.handle_key(key(KeyCode::Esc), today);
         assert!(st.selected_tag_filter.is_none());
         assert_eq!(st.filtered_notes().len(), 2);
+    }
+
+    #[test]
+    fn individual_response_selection_copy_and_clickable_refs_work() {
+        let (mut st, today) = sample_state();
+        st.submit_agent_query("first question".into());
+        st.apply_bridge_event(BridgeEvent::AgentDone {
+            reply: "First answer from ./arch.md".into(),
+            intent: "question".into(),
+            action_text: String::new(),
+            action_date: None,
+            action_time: None,
+            action_tags: vec![],
+            tool_calls: vec![],
+            references: vec!["./arch.md".into()],
+        });
+        st.submit_agent_query("second question".into());
+        st.apply_bridge_event(BridgeEvent::AgentDone {
+            reply: "Second answer".into(),
+            intent: "question".into(),
+            action_text: String::new(),
+            action_date: None,
+            action_time: None,
+            action_tags: vec![],
+            tool_calls: vec![],
+            references: vec!["journals/2026-12-17.md".into()],
+        });
+
+        // Both references resolved cleanly & deduplicated
+        assert_eq!(
+            st.referenced_notes,
+            vec!["pages/arch.md", "journals/2026-12-17.md"]
+        );
+
+        // Selecting individual responses via `[` / `]` copies that exact response
+        st.focus = FocusPane::Workspace;
+        st.main_view = MainView::Agent;
+        assert_eq!(
+            st.handle_key(key(KeyCode::Char('y')), today),
+            vec![AppEffect::CopyToClipboard("Second answer".into())]
+        );
+        // Step back twice: over "second question" -> "First answer..."
+        st.handle_key(key(KeyCode::Char('[')), today);
+        st.handle_key(key(KeyCode::Char('[')), today);
+        assert_eq!(
+            st.handle_key(key(KeyCode::Char('y')), today),
+            vec![AppEffect::CopyToClipboard(
+                "First answer from ./arch.md".into()
+            )]
+        );
+
+        // `Y` copies full transcript
+        let full_copy = st.handle_key(key(KeyCode::Char('Y')), today);
+        match &full_copy[0] {
+            AppEffect::CopyToClipboard(txt) => {
+                assert!(txt.contains("first question"));
+                assert!(txt.contains("First answer"));
+                assert!(txt.contains("Second answer"));
+            }
+            other => panic!("expected CopyToClipboard, got {other:?}"),
+        }
+
+        // Cycle ref with Left and preview with `p`
+        st.handle_key(key(KeyCode::Left), today);
+        st.handle_key(key(KeyCode::Char('p')), today);
+        assert_eq!(st.main_view, MainView::Preview);
+        assert_eq!(st.current_file.as_deref(), Some("pages/arch.md"));
+
+        // Clickable [copy] and clickable ref links via handle_mouse
+        st.main_view = MainView::Agent;
+        let hit_map = UiHitMap {
+            notes_area: Rect::new(0, 0, 30, 15),
+            tasks_area: Rect::new(0, 15, 30, 15),
+            workspace_area: Rect::new(30, 0, 70, 25),
+            prompt_area: Rect::new(30, 25, 70, 4),
+            actions: vec![(Rect::new(50, 3, 6, 1), HitAction::CopyChatMsg(1))],
+            ref_links: vec![(Rect::new(35, 23, 18, 1), "pages/arch.md".into())],
+        };
+        let click_copy = st.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 51,
+                row: 3,
+                modifiers: KeyModifiers::NONE,
+            },
+            &hit_map,
+            today,
+        );
+        assert_eq!(
+            click_copy,
+            vec![AppEffect::CopyToClipboard(
+                "First answer from ./arch.md".into()
+            )]
+        );
+
+        let click_ref_preview = st.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 36,
+                row: 23,
+                modifiers: KeyModifiers::NONE,
+            },
+            &hit_map,
+            today,
+        );
+        assert!(click_ref_preview.is_empty());
+        assert_eq!(st.main_view, MainView::Preview);
+        assert_eq!(st.current_file.as_deref(), Some("pages/arch.md"));
+
+        let click_ref_open = st.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column: 36,
+                row: 23,
+                modifiers: KeyModifiers::NONE,
+            },
+            &hit_map,
+            today,
+        );
+        assert_eq!(
+            click_ref_open,
+            vec![AppEffect::OpenEditor("pages/arch.md".into())]
+        );
+
+        // Toggle mouse capture off via `M` and `:mouse on`
+        let off_eff = st.handle_key(key(KeyCode::Char('M')), today);
+        assert_eq!(off_eff, vec![AppEffect::SetMouseCapture(false)]);
+        assert!(!st.mouse_capture);
+        assert!(
+            st.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 51,
+                    row: 3,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &hit_map,
+                today,
+            )
+            .is_empty()
+        );
+
+        let on_eff = st.execute_command("mouse on", today);
+        assert_eq!(on_eff, vec![AppEffect::SetMouseCapture(true)]);
+        assert!(st.mouse_capture);
     }
 }

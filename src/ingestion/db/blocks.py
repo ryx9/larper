@@ -94,7 +94,7 @@ async def get_enriched_blocks_data(block_ids: list[int]) -> dict[int, dict[str, 
                 SELECT b.id, b.content, b.block_type, b.level, b.parent_block, n.file_path, n.title
                 FROM blocks b
                 JOIN notes n ON b.note_id = n.id
-                WHERE b.id = ?
+                WHERE b.id = ? AND n.deleted_at IS NULL
             """, (block_id,))
             row = await cursor.fetchone()
             

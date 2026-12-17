@@ -160,14 +160,16 @@ fn is_path_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'~')
 }
 
-pub fn render_inline_spans(raw: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
+pub type RichSpan = (Span<'static>, Option<String>);
+
+pub fn render_inline_rich(raw: &str, base: Style, theme: &Theme) -> Vec<RichSpan> {
     parse_inline_tokens(raw)
         .into_iter()
         .map(|tok| match tok {
-            InlineToken::Text(s) => Span::styled(s, base),
-            InlineToken::Bold(s) => Span::styled(s, base.add_modifier(Modifier::BOLD)),
-            InlineToken::Italic(s) => Span::styled(s, base.add_modifier(Modifier::ITALIC)),
-            InlineToken::Code(s) => Span::styled(s, theme.code()),
+            InlineToken::Text(s) => (Span::styled(s, base), None),
+            InlineToken::Bold(s) => (Span::styled(s, base.add_modifier(Modifier::BOLD)), None),
+            InlineToken::Italic(s) => (Span::styled(s, base.add_modifier(Modifier::ITALIC)), None),
+            InlineToken::Code(s) => (Span::styled(s, theme.code()), None),
             InlineToken::NotePath(p) => {
                 let name = p
                     .rsplit('/')
@@ -175,16 +177,30 @@ pub fn render_inline_spans(raw: &str, base: Style, theme: &Theme) -> Vec<Span<'s
                     .unwrap_or(&p)
                     .trim_end_matches(".md")
                     .to_string();
-                Span::styled(name, theme.link())
+                (Span::styled(name, theme.link()), Some(p))
             }
-            InlineToken::WikiLink(w) => Span::styled(format!("[[{w}]]"), theme.link()),
-            InlineToken::Tag(t) => Span::styled(format!("#{t}"), theme.tag()),
+            InlineToken::WikiLink(w) => {
+                let target = if w.ends_with(".md") {
+                    w.clone()
+                } else {
+                    format!("pages/{w}.md")
+                };
+                (Span::styled(format!("[[{w}]]"), theme.link()), Some(target))
+            }
+            InlineToken::Tag(t) => (Span::styled(format!("#{t}"), theme.tag()), None),
         })
         .collect()
 }
 
-pub fn render_markdown_lines(content: &str, theme: &Theme) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
+pub fn render_inline_spans(raw: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
+    render_inline_rich(raw, base, theme)
+        .into_iter()
+        .map(|(span, _)| span)
+        .collect()
+}
+
+pub fn render_markdown_lines_rich(content: &str, theme: &Theme) -> Vec<Vec<RichSpan>> {
+    let mut out: Vec<Vec<RichSpan>> = Vec::new();
     let mut in_fence = false;
 
     for raw_line in content.lines() {
@@ -198,50 +214,50 @@ pub fn render_markdown_lines(content: &str, theme: &Theme) -> Vec<Line<'static>>
                 } else {
                     format!("─── {lang}")
                 };
-                out.push(Line::from(Span::styled(hdr, theme.muted())));
+                out.push(vec![(Span::styled(hdr, theme.muted()), None)]);
             } else {
-                out.push(Line::from(Span::styled("───", theme.muted())));
+                out.push(vec![(Span::styled("───", theme.muted()), None)]);
             }
             continue;
         }
 
         if in_fence {
-            out.push(Line::from(Span::styled(
-                format!("  {trimmed}"),
-                theme.code(),
-            )));
+            out.push(vec![(
+                Span::styled(format!("  {trimmed}"), theme.code()),
+                None,
+            )]);
             continue;
         }
 
         // Ignore HTML comment lines like <!-- todoist:... -->
         let t_start = trimmed.trim_start();
         if t_start.starts_with("<!--") && t_start.ends_with("-->") {
-            out.push(Line::from(Span::styled(trimmed.to_string(), theme.dim())));
+            out.push(vec![(Span::styled(trimmed.to_string(), theme.dim()), None)]);
             continue;
         }
 
         if let Some(h) = t_start.strip_prefix("### ") {
-            out.push(Line::from(Span::styled(h.to_string(), theme.heading(3))));
+            out.push(vec![(Span::styled(h.to_string(), theme.heading(3)), None)]);
             continue;
         }
         if let Some(h) = t_start.strip_prefix("## ") {
-            out.push(Line::from(Span::styled(h.to_string(), theme.heading(2))));
+            out.push(vec![(Span::styled(h.to_string(), theme.heading(2)), None)]);
             continue;
         }
         if let Some(h) = t_start.strip_prefix("# ") {
-            out.push(Line::from(Span::styled(h.to_string(), theme.heading(1))));
+            out.push(vec![(Span::styled(h.to_string(), theme.heading(1)), None)]);
             continue;
         }
 
         if t_start.len() >= 3 && t_start.chars().all(|c| c == '-' || c == '─') {
-            out.push(Line::from(Span::styled("─".repeat(36), theme.muted())));
+            out.push(vec![(Span::styled("─".repeat(36), theme.muted()), None)]);
             continue;
         }
 
         if let Some(q) = t_start.strip_prefix("> ") {
-            let mut spans = vec![Span::styled("│ ", theme.accent())];
-            spans.extend(render_inline_spans(q, theme.muted(), theme));
-            out.push(Line::from(spans));
+            let mut spans = vec![(Span::styled("│ ", theme.accent()), None)];
+            spans.extend(render_inline_rich(q, theme.muted(), theme));
+            out.push(spans);
             continue;
         }
 
@@ -249,15 +265,15 @@ pub fn render_markdown_lines(content: &str, theme: &Theme) -> Vec<Line<'static>>
         let indent_len = trimmed.len() - t_start.len();
         let indent = " ".repeat(indent_len);
         if let Some(rest) = strip_task_marker(t_start, false) {
-            let mut spans = vec![Span::styled(format!("{indent}[ ] "), theme.accent())];
-            spans.extend(render_inline_spans(rest, theme.text(), theme));
-            out.push(Line::from(spans));
+            let mut spans = vec![(Span::styled(format!("{indent}[ ] "), theme.accent()), None)];
+            spans.extend(render_inline_rich(rest, theme.text(), theme));
+            out.push(spans);
             continue;
         }
         if let Some(rest) = strip_task_marker(t_start, true) {
-            let mut spans = vec![Span::styled(format!("{indent}[x] "), theme.ok())];
-            spans.extend(render_inline_spans(rest, theme.done(), theme));
-            out.push(Line::from(spans));
+            let mut spans = vec![(Span::styled(format!("{indent}[x] "), theme.ok()), None)];
+            spans.extend(render_inline_rich(rest, theme.done(), theme));
+            out.push(spans);
             continue;
         }
 
@@ -268,25 +284,37 @@ pub fn render_markdown_lines(content: &str, theme: &Theme) -> Vec<Line<'static>>
             .or_else(|| t_start.strip_prefix("+ "))
         {
             let glyph = if indent_len >= 2 { "◦ " } else { "• " };
-            let mut spans = vec![Span::styled(format!("{indent}{glyph}"), theme.muted())];
-            spans.extend(render_inline_spans(rest, theme.text(), theme));
-            out.push(Line::from(spans));
+            let mut spans = vec![(
+                Span::styled(format!("{indent}{glyph}"), theme.muted()),
+                None,
+            )];
+            spans.extend(render_inline_rich(rest, theme.text(), theme));
+            out.push(spans);
             continue;
         }
 
         if trimmed.is_empty() {
-            out.push(Line::from(""));
+            out.push(Vec::new());
             continue;
         }
 
-        out.push(Line::from(render_inline_spans(
-            trimmed,
-            theme.text(),
-            theme,
-        )));
+        out.push(render_inline_rich(trimmed, theme.text(), theme));
     }
 
     out
+}
+
+pub fn render_markdown_lines(content: &str, theme: &Theme) -> Vec<Line<'static>> {
+    render_markdown_lines_rich(content, theme)
+        .into_iter()
+        .map(|rich| {
+            if rich.is_empty() {
+                Line::from("")
+            } else {
+                Line::from(rich.into_iter().map(|(s, _)| s).collect::<Vec<_>>())
+            }
+        })
+        .collect()
 }
 
 fn strip_task_marker(t_start: &str, done: bool) -> Option<&str> {

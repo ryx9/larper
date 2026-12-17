@@ -26,12 +26,12 @@ from src.ingestion.db import (
     get_block_ids_for_note,
 )
 from src.ingestion.parser.core import parse_markdown
-from src.services.locks import get_note_lock
 
 log = logging.getLogger(__name__)
 
-# DEFERRED IMPORTS: Heavy NLP modules (sentence-transformers + faiss) are
-# imported inside parser_worker() to avoid blocking startup.
+# DEFERRED IMPORTS: Heavy NLP modules (sentence-transformers + faiss) and
+# src.services.locks (which triggers src.services.__init__ -> notes_service) are
+# imported inside parser_worker() to avoid startup cost and circular imports.
 
 
 # ---------------------------------------------------------------------------
@@ -141,11 +141,13 @@ async def _generate_hierarchical_embeddings_async(
 async def parser_worker() -> None:
     logging.basicConfig(level=logging.INFO)
 
-    # Deferred heavy import – happens after TUI has rendered
+    # Deferred heavy imports — offloaded off event loop after TUI renders
+    from main import run_in_daemon_thread
     from src.rag.vector_db import _get_vector_db
+    from src.services.locks import get_note_lock
 
     log.info("Parser worker starting – loading NLP models…")
-    vector_db = _get_vector_db()
+    vector_db = await run_in_daemon_thread(_get_vector_db)
     log.info("Parser worker ready – NLP models loaded")
 
     while True:

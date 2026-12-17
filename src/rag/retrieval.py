@@ -103,9 +103,7 @@ async def _keyword_and_tag_scores(query: str, limit: int) -> dict[int, dict[str,
             WHERE n.deleted_at IS NULL
             GROUP BY b.id
             ORDER BY n.updated_at DESC, b.position ASC
-            LIMIT ?
-            """,
-            (limit,),
+            """
         )
         rows = await cursor.fetchall()
 
@@ -119,6 +117,14 @@ async def _keyword_and_tag_scores(query: str, limit: int) -> dict[int, dict[str,
         tag_matches = set(tags) & row_tags if tags else set(tokens) & row_tags
         if tag_matches:
             scores[row["id"]]["tag"] = len(tag_matches) / max(len(tags) or len(tokens), 1)
+
+    if len(scores) > limit:
+        top_ids = sorted(
+            scores.keys(),
+            key=lambda bid: scores[bid].get("keyword", 0.0) + scores[bid].get("tag", 0.0),
+            reverse=True,
+        )[:limit]
+        return {bid: scores[bid] for bid in top_ids}
 
     return scores
 

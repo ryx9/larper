@@ -31,6 +31,7 @@ uv run python main.py
 | `--no-api` | Disables the embedded FastAPI companion server while keeping the Python bridge active. |
 | `--with-api` | Force-enables the embedded FastAPI server regardless of `.env` `API_ENABLED`. |
 | `--no-backend` | Pure-Rust local mode: reads and writes `ACTIVE_FOLDER` Markdown files and `notes.db` directly with zero Python subprocesses (no LLM chat or Todoist polling). |
+| `--no-mouse` | Starts with terminal mouse capture disabled so terminal drag-to-select works immediately (can also set `LARPER_MOUSE=false` or press `M`). |
 | `--textual` / `--legacy-textual` | Launches the legacy Python Textual UI (`main.py` only). |
 | `-h`, `--help` / `-V`, `--version` | Prints CLI help or crate version. |
 
@@ -48,6 +49,7 @@ uv run python main.py
 | `P` / `A` / `C` / `#` | Jump Workspace directly to Preview / Agent / Calendar / Tags. |
 | `/` | Open vault-wide Search modal (instant local fuzzy ranking merged with backend hybrid search). |
 | `:` | Open command bar. |
+| `M` | Toggle mouse capture (`[M:on]` clickable links/buttons vs `[M:off]` native terminal text selection). |
 | `i` | Focus Prompt and enter `INSERT` mode. |
 | `r` | Reload vault snapshot (`notes`, `tasks`, `tags`) from disk & SQLite. |
 | `gg` / `G` | Jump to top / bottom of the focused list or scroll view. |
@@ -87,8 +89,13 @@ uv run python main.py
 
 ### `[3] Workspace` Views
 
-- **Agent (`A`)**: `j`/`k` scroll transcript; `y` or `c` copy latest agent reply (uses `wl-copy`, `xclip`/`xsel`, `pbcopy`, or OSC 52); `o` / `Enter` opens the latest referenced note; `h` returns to last left pane.
-- **Preview (`P`)**: `j`/`k` scroll rendered Markdown; `Enter` / `e` opens the current note in external editor.
+- **Agent (`A`)**:
+  - `j`/`k` scroll transcript; `[` / `]` step the active message cursor (`▸`).
+  - `y` / `c` copy the selected message (or click any message's `[copy]` badge); `Y` copies the full transcript (uses `wl-copy`, `xclip`/`xsel`, `pbcopy`, or OSC 52).
+  - `←`/`→` or `,`/`.` cycle referenced note pills (`ref: [1] ...`); `p` opens the selected reference in Preview; `o`/`Enter` opens it in `$EDITOR`.
+  - With `[M:on]`, left-click any inline note path, `[[wikilink]]`, or bottom `ref:` pill to preview it; right-click or `Ctrl+click` to open directly in `$EDITOR`. Press `M` (or click `[M:on]`) anytime to release the mouse back to your terminal for drag selection.
+  - `h` returns to the last left pane.
+- **Preview (`P`)**: `j`/`k` scroll rendered Markdown; inline note paths and `[[wikilinks]]` are clickable; `Enter` / `e` opens the current note in external editor.
 - **Calendar (`C`)**:
   - Month grid: `h`/`j`/`k`/`l` or arrows move cursor across days; `[` / `]` or `H` / `L` switch month; `t` jumps to today; `Space` / `Enter` enters the day's task list; `a` creates a task with the cursor date prefilled.
   - Day task list: `j`/`k` navigate tasks (`k` at row 0 returns to calendar grid); `x` / `Space` toggles completion; `e` edits; `d` deletes; `Enter` opens source file; `Esc` returns to calendar grid.
@@ -107,7 +114,7 @@ uv run python main.py
   - `:cal` / `:calendar`, `:agent` / `:chat`, `:preview`, `:tags`
   - `:notes` / `:pages`, `:journals`, `:tasks`, `:today` / `:journal`
   - `:page [path]` / `:note [path]`, `:add [title]` / `:task [title]`
-  - `:ask <query>`, `:sync` / `:refresh`, `:help`, `:q` / `:quit`
+  - `:ask <query>`, `:mouse [on|off|toggle]`, `:sync` / `:refresh`, `:help`, `:q` / `:quit`
 
 ---
 

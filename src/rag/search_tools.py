@@ -37,12 +37,115 @@ def _display_path(file_path: str) -> str:
         return path.as_posix()
 
 
+_EXCLUDED_DIRS = frozenset(
+    {
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "__pycache__",
+        "venv",
+        ".venv",
+        ".git",
+        ".cache",
+        "mobile",
+        "tui",
+        "docs",
+        "tests",
+        "src",
+    }
+)
+_ROOT_BOILERPLATE = frozenset(
+    {
+        "readme.md",
+        "contributing.md",
+        "changelog.md",
+        "code_of_conduct.md",
+        "security.md",
+        "license.md",
+    }
+)
+
+
+def _iter_vault_notes(root: Path) -> list[Path]:
+    """Yield markdown note files under root, pruning non-vault/build directories."""
+    import os
+
+    has_structured_vault = (root / "pages").is_dir() or (root / "journals").is_dir()
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not d.startswith(".") and d.lower() not in _EXCLUDED_DIRS
+        ]
+        cur = Path(dirpath)
+        for fname in filenames:
+            if not fname.lower().endswith(".md"):
+                continue
+            if has_structured_vault and cur == root and fname.lower() in _ROOT_BOILERPLATE:
+                continue
+            found.append(cur / fname)
+    return found
+
+
 def _resolve_to_abs(file_path: str) -> Path:
-    """Resolve a user-supplied path (relative or absolute) to an absolute Path."""
-    p = Path(file_path)
-    if p.is_absolute():
-        return p.resolve()
-    return (_active_folder() / p).resolve()
+    """Resolve a user-supplied or wikilink path to an existing file under ACTIVE_FOLDER when possible."""
+    raw = str(file_path or "").strip().strip("\"'[]")
+    folder = _active_folder()
+    if not raw:
+        return folder
+
+    # Strip leading ~/<project>/ or notes/ alias if present
+    expanded = Path(raw).expanduser() if raw.startswith("~") else Path(raw)
+    if expanded.is_absolute():
+        if expanded.exists():
+            return expanded.resolve()
+        # Handle stale absolute paths like ~/Projects/.../notes/fyp/foo.md
+        parts = expanded.parts
+        for anchor in ("pages", "journals", "notes"):
+            if anchor in parts:
+                idx = parts.index(anchor)
+                sub = Path(*parts[idx + (1 if anchor == "notes" else 0) :])
+                cand = (folder / sub).resolve()
+                if cand.exists():
+                    return cand
+
+    clean = raw.lstrip("./")
+    if clean.startswith("notes/"):
+        clean = clean[len("notes/") :]
+
+    direct = (folder / clean).resolve()
+    if direct.exists():
+        return direct
+
+    # Try pages/<clean> or journals/<clean>
+    for prefix in ("pages", "journals"):
+        cand = (folder / prefix / clean).resolve()
+        if cand.exists():
+            return cand
+        if not clean.endswith(".md"):
+            cand_md = (folder / prefix / f"{clean}.md").resolve()
+            if cand_md.exists():
+                return cand_md
+
+    # Search vault markdown files by exact filename, stem, or closest stem match
+    target_name = Path(clean).name.lower()
+    target_stem = Path(clean).stem.lower()
+    all_notes = _iter_vault_notes(folder)
+    for fp in all_notes:
+        if fp.name.lower() == target_name or fp.stem.lower() == target_stem:
+            return fp.resolve()
+
+    # Handle minor naming drift like meeting04aug.md -> meeting4aug.md
+    norm_target = re.sub(r"[^a-z0-9]", "", target_stem).replace("0", "")
+    if norm_target:
+        for fp in all_notes:
+            norm_fp = re.sub(r"[^a-z0-9]", "", fp.stem.lower()).replace("0", "")
+            if norm_fp == norm_target:
+                return fp.resolve()
+
+    return direct
 
 
 def normalize_result_paths(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -55,6 +158,69 @@ def normalize_result_paths(results: List[Dict[str, Any]]) -> List[Dict[str, Any]
             item["file"] = _display_path(item["file"])
         normalized.append(item)
     return normalized
+
+
+async def list_notes(
+    folder: str | None = None,
+    query: str | None = None,
+    limit: int = 40,
+) -> List[Dict[str, Any]]:
+    """List markdown notes in the vault with optional folder/prefix and keyword filter."""
+    root = _active_folder()
+    folder_clean = (folder or "").strip().strip("/").lower()
+    query_clean = (query or "").strip().lower()
+
+    db_meta: dict[str, dict[str, Any]] = {}
+    try:
+        async with get_connection() as conn:
+            cursor = await conn.execute(
+                "SELECT id, title, file_path, updated_at FROM notes WHERE deleted_at IS NULL"
+            )
+            for row in await cursor.fetchall():
+                rel = _display_path(row["file_path"])
+                db_meta[rel] = {
+                    "note_id": row["id"],
+                    "title": row["title"],
+                    "updated_at": row["updated_at"],
+                }
+    except Exception:
+        pass
+
+    notes: list[tuple[float, Dict[str, Any]]] = []
+    for fp in _iter_vault_notes(root):
+        try:
+            rel = fp.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if folder_clean and not rel.lower().startswith(folder_clean):
+            continue
+
+        meta = db_meta.get(rel, {})
+        title = meta.get("title") or fp.stem
+        try:
+            stat = fp.stat()
+            mtime = float(stat.st_mtime)
+        except OSError:
+            mtime = 0.0
+
+        if query_clean:
+            hay = f"{rel} {title}".lower()
+            if query_clean not in hay:
+                continue
+
+        notes.append(
+            (
+                mtime,
+                {
+                    "file_path": rel,
+                    "title": title,
+                    "updated_at": meta.get("updated_at"),
+                },
+            )
+        )
+
+    notes.sort(key=lambda item: (item[0], item[1]["file_path"]), reverse=True)
+    return [item for _, item in notes[: max(1, int(limit))]]
 
 
 # ---------------------------------------------------------------------------
@@ -127,12 +293,10 @@ async def filesystem_search(query: str, k: int | None = None) -> List[Dict[str, 
 
     matches: list[tuple[float, float, Dict[str, Any]]] = []
     folder = _active_folder()
-    for fp in folder.rglob("*.md"):
+    for fp in _iter_vault_notes(folder):
         try:
             rel = fp.relative_to(folder)
         except ValueError:
-            continue
-        if any(part.startswith(".") for part in rel.parts):
             continue
         try:
             content = fp.read_text(encoding="utf-8", errors="replace")
