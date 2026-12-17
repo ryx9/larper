@@ -1,0 +1,24 @@
+[package]
+name = "larper-tui"
+version = "0.2.0"
+edition = "2024"
+description = "Terminal-native Rust TUI for LARPer (notes, tasks, calendar, search, agent)"
+
+[lib]
+name = "larper_tui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "larper-tui"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+crossterm = "0.29"
+ratatui = "0.30"
+rusqlite = { version = "0.35", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3.20"
