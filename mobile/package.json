@@ -1,6 +1,7 @@
 {
   "name": "mobile",
   "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
   "main": "expo-router/entry",
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",

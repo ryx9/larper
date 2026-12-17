@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a bug in LARPer (Rust TUI, Python ingestion/RAG/API, or Mobile)
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Rust TUI (larper-tui)
+        - Python Core / Ingestion / Parser
+        - Hybrid RAG / Agent
+        - Todoist Sync
+        - FastAPI Companion Server
+        - Android Mobile App
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `...`
+        2. Trigger `...`
+        3. Observe `...`
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - OS / Terminal:
+        - Commit / version:
+        - Python / Rust version:

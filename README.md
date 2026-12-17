@@ -1,5 +1,7 @@
 # LARPer
 
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 Local-first Markdown knowledge base, task scheduler, hybrid RAG agent, and offline-first mobile companion — driven by a fast Rust `ratatui` TUI that adapts directly to your terminal theme.
 
 ![LARPer Rust TUI — Split Workspace & Markdown Preview](docs/screenshots/tui-preview.png)
@@ -78,7 +80,7 @@ Deep dives:
 ### 1. Clone & Configure `.env`
 
 ```bash
-git clone https://github.com/Rixx457/larper.git
+git clone https://github.com/ryx9/larper.git
 cd larper
 ```
 
@@ -239,3 +241,21 @@ uv run pytest -q
 # Mobile Vitest tests (offline DB, outbox sync, markdown, calendar, widgets)
 cd mobile && npm test
 ```
+
+---
+
+## Contributing
+
+Contributions, bug reports, and feature ideas are warmly welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, test checklists, and guidelines, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) for private security disclosures.
+
+---
+
+## License
+
+Dual-licensed under either of:
+
+- **MIT License** ([LICENSE-MIT](LICENSE-MIT))
+- **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in LARPer by you, as defined in the Apache-2.0 license, shall be dual-licensed as above without any additional terms or conditions.
+
