@@ -144,4 +144,7 @@ for name in tui-preview tui-calendar tui-task-modal tui-agent tui-search; do
   magick /tmp/larper_shots/${name}-raw.png -trim +repage -bordercolor "#1a1b26" -border 20 \
     "docs/screenshots/${name}.png"
 done
+
+# Or render the scripted interactive demo GIF frames (`--demo`):
+cargo run --manifest-path tui/Cargo.toml --example render_screenshots -- --demo /tmp/larper_demo
 ```

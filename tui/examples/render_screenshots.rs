@@ -1,10 +1,11 @@
 use chrono::NaiveDate;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use larper_tui::config::Config;
 use larper_tui::data::{NoteEntry, NoteScope, TagStat, TaskRecord, VaultSnapshot};
-use larper_tui::protocol::SearchHit;
+use larper_tui::protocol::{BridgeEvent, SearchHit};
 use larper_tui::state::{
-    AppState, ChatMessage, ChatRole, FocusPane, InputMode, MainView, SearchState, TaskModalState,
-    ToolTrace,
+    AppEffect, AppState, ChatMessage, ChatRole, FocusPane, InputMode, MainView, SearchState,
+    TaskModalState, ToolTrace,
 };
 use larper_tui::theme::Theme;
 use larper_tui::ui::render_with_today;
@@ -358,14 +359,252 @@ fn render_scene(out_dir: &Path, name: &str, state: &AppState, today: NaiveDate) 
     fs::write(out_dir.join(format!("{name}.html")), html).unwrap();
 }
 
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+fn apply_demo_effects(state: &mut AppState, effects: Vec<AppEffect>) {
+    for eff in effects {
+        if let AppEffect::UpdateTask {
+            id,
+            title,
+            is_done,
+            due_date,
+            clear_due,
+            priority,
+            clear_priority,
+            tags,
+            recurrence,
+            clear_recurrence,
+        } = eff
+            && let Some(t) = state.tasks.iter_mut().find(|t| t.id == id)
+        {
+            if let Some(val) = title {
+                t.title = val;
+            }
+            if let Some(done) = is_done {
+                t.is_done = done;
+            }
+            if clear_due {
+                t.due_date = None;
+            } else if let Some(d) = due_date {
+                t.due_date = Some(d);
+            }
+            if clear_priority {
+                t.priority = None;
+            } else if let Some(p) = priority {
+                t.priority = Some(p);
+            }
+            if let Some(tg) = tags {
+                t.tags = tg;
+            }
+            if clear_recurrence {
+                t.recurrence = None;
+            } else if let Some(r) = recurrence {
+                t.recurrence = Some(r);
+            }
+        }
+    }
+}
+
+fn send_keys(state: &mut AppState, keys: &[KeyEvent], today: NaiveDate) {
+    for k in keys {
+        let effs = state.handle_key(*k, today);
+        apply_demo_effects(state, effs);
+    }
+}
+
+fn render_demo_frames(out_dir: &Path, today: NaiveDate) {
+    let mut state = base_state(today);
+    state.focus = FocusPane::Notes;
+    state.main_view = MainView::Preview;
+
+    let mut manifest = String::new();
+    let mut idx = 0usize;
+    let mut snap = |st: &AppState, secs: f32| {
+        idx += 1;
+        let name = format!("frame_{idx:03}");
+        render_scene(out_dir, &name, st, today);
+        manifest.push_str(&format!("file '{name}.png'\nduration {secs:.2}\n"));
+    };
+
+    // 1. Notes & Markdown Preview
+    snap(&state, 1.1);
+    send_keys(&mut state, &[key(KeyCode::Char('j'))], today); // Architecture
+    snap(&state, 0.9);
+    send_keys(&mut state, &[key(KeyCode::Char('j'))], today); // Android Companion
+    snap(&state, 0.9);
+    send_keys(&mut state, &[key(KeyCode::Char(']'))], today); // Pages scope
+    snap(&state, 0.6);
+    send_keys(
+        &mut state,
+        &[
+            key(KeyCode::Char('[')),
+            key(KeyCode::Char('k')),
+            key(KeyCode::Char('k')),
+        ],
+        today,
+    );
+
+    // 2. Tasks Pane & Live Toggle + Filter Tabs
+    send_keys(&mut state, &[key(KeyCode::Char('2'))], today);
+    snap(&state, 0.55);
+    send_keys(&mut state, &[key(KeyCode::Char('j'))], today); // Select Benchmark task
+    snap(&state, 0.55);
+    send_keys(&mut state, &[key(KeyCode::Char('x'))], today); // Mark done -> moves to Done tab
+    snap(&state, 0.7);
+    send_keys(
+        &mut state,
+        &[
+            key(KeyCode::Char(']')),
+            key(KeyCode::Char(']')),
+            key(KeyCode::Char(']')),
+        ],
+        today,
+    ); // Cycle Active -> Today -> Late -> Done
+    snap(&state, 0.75);
+    send_keys(&mut state, &[key(KeyCode::Char('x'))], today); // Reopen task from Done
+    send_keys(&mut state, &[key(KeyCode::Char(']'))], today); // Back to Active
+    send_keys(&mut state, &[key(KeyCode::Char('j'))], today);
+    snap(&state, 0.55);
+
+    // 3. Inline Task & Calendar Editor Modal (`c`)
+    send_keys(&mut state, &[key(KeyCode::Char('c'))], today);
+    snap(&state, 0.9);
+    send_keys(&mut state, &[key(KeyCode::Char('l'))], today); // Shift due to Dec 18
+    snap(&state, 0.7);
+    send_keys(&mut state, &[key(KeyCode::Tab)], today); // Priority field
+    snap(&state, 0.6);
+    send_keys(&mut state, &[ctrl('s')], today); // Save
+    snap(&state, 0.7);
+
+    // 4. Monthly Calendar Workspace (`C`)
+    send_keys(&mut state, &[key(KeyCode::Char('C'))], today);
+    snap(&state, 0.9);
+    send_keys(&mut state, &[key(KeyCode::Char('l'))], today); // Dec 18
+    snap(&state, 0.8);
+    send_keys(
+        &mut state,
+        &[key(KeyCode::Char('t')), key(KeyCode::Char(' '))],
+        today,
+    ); // Today -> day tasks
+    snap(&state, 0.9);
+
+    // 5. Tags Workspace (`#`)
+    send_keys(&mut state, &[key(KeyCode::Char('#'))], today);
+    snap(&state, 0.8);
+    send_keys(&mut state, &[key(KeyCode::Char('j'))], today);
+    snap(&state, 0.6);
+    send_keys(&mut state, &[key(KeyCode::Enter)], today); // Filter by tag -> Preview
+    snap(&state, 0.8);
+    send_keys(&mut state, &[key(KeyCode::Esc)], today); // Clear filter
+
+    // 6. Fuzzy + Hybrid Vault Search (`/`)
+    send_keys(&mut state, &[key(KeyCode::Char('/'))], today);
+    snap(&state, 0.45);
+    for ch in ['f', 'a', 'i', 's', 's'] {
+        send_keys(&mut state, &[key(KeyCode::Char(ch))], today);
+        if matches!(ch, 'a' | 's') {
+            snap(&state, 0.35);
+        }
+    }
+    state.apply_bridge_event(BridgeEvent::SearchResults {
+        query: "faiss".into(),
+        results: vec![SearchHit {
+            title: "Hybrid RAG Pipeline".into(),
+            file_path: "pages/rag-notes.md".into(),
+            snippet: "FAISS + BM25 + graph expansion".into(),
+            score: 0.94,
+        }],
+    });
+    snap(&state, 1.0);
+    send_keys(&mut state, &[key(KeyCode::Esc)], today);
+
+    // 7. Agentic RAG Prompt (`i`) + Streaming Reply
+    send_keys(&mut state, &[key(KeyCode::Char('i'))], today);
+    snap(&state, 0.4);
+    for chunk in ["what needs ", "attention today?"] {
+        for ch in chunk.chars() {
+            send_keys(&mut state, &[key(KeyCode::Char(ch))], today);
+        }
+        snap(&state, 0.35);
+    }
+    send_keys(&mut state, &[key(KeyCode::Enter)], today);
+    state.apply_bridge_event(BridgeEvent::AgentThinking);
+    snap(&state, 0.5);
+    state.apply_bridge_event(BridgeEvent::AgentToolCall {
+        tool: "list_tasks".into(),
+    });
+    state.apply_bridge_event(BridgeEvent::AgentToolResult {
+        tool: "list_tasks".into(),
+        ok: true,
+    });
+    state.apply_bridge_event(BridgeEvent::AgentChunk {
+        text: "You have **1 overdue** and **2 due today**:\n- Audit Todoist 429 backoff queue `due:2026-12-15` [!] #sync\n".into(),
+    });
+    snap(&state, 0.45);
+    state.apply_bridge_event(BridgeEvent::AgentToolCall {
+        tool: "hybrid_search".into(),
+    });
+    state.apply_bridge_event(BridgeEvent::AgentToolResult {
+        tool: "hybrid_search".into(),
+        ok: true,
+    });
+    state.apply_bridge_event(BridgeEvent::AgentChunk {
+        text: "- Benchmark hybrid FAISS + BM25 latency `due:2026-12-18` [!] #rag\n- Weekly vault consistency check `due:2026-12-17` (weekly)\n\nLogged findings in journals/2026-12-17.md.".into(),
+    });
+    state.apply_bridge_event(BridgeEvent::AgentDone {
+        reply: "\
+You have **1 overdue** and **2 due today**:
+- Audit Todoist 429 backoff queue `due:2026-12-15` [!] #sync
+- Benchmark hybrid FAISS + BM25 latency `due:2026-12-18` [!] #rag
+- Weekly vault consistency check `due:2026-12-17` (weekly)
+
+Logged findings in journals/2026-12-17.md."
+            .into(),
+        intent: "question".into(),
+        action_text: String::new(),
+        action_date: None,
+        action_time: None,
+        action_tags: Vec::new(),
+        tool_calls: vec!["list_tasks".into(), "hybrid_search".into()],
+    });
+    state.referenced_notes = vec![
+        "journals/2026-12-17.md".into(),
+        "pages/architecture.md".into(),
+    ];
+    send_keys(&mut state, &[key(KeyCode::Esc)], today);
+    snap(&state, 1.8);
+
+    // Final duplicate entry required by ffmpeg concat demuxer to hold last frame duration
+    manifest.push_str(&format!("file 'frame_{idx:03}.png'\n"));
+    fs::write(out_dir.join("frames.txt"), manifest).unwrap();
+    println!("Rendered {idx} demo frames into {}", out_dir.display());
+}
+
 fn main() {
-    let out_dir = env::args()
-        .nth(1)
+    let args: Vec<String> = env::args().collect();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+
+    if args.get(1).map(String::as_str) == Some("--demo") {
+        let out_dir = args
+            .get(2)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/larper_demo"));
+        fs::create_dir_all(&out_dir).unwrap();
+        render_demo_frames(&out_dir, today);
+        return;
+    }
+
+    let out_dir = args
+        .get(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("docs/screenshots"));
     fs::create_dir_all(&out_dir).unwrap();
-
-    let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
 
     // 1. Main Preview workspace
     let mut preview_state = base_state(today);

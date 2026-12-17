@@ -1,10 +1,10 @@
 # LARPer
 
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](#license)
 
 Local-first Markdown knowledge base, task scheduler, hybrid RAG agent, and offline-first mobile companion — driven by a fast Rust `ratatui` TUI that adapts directly to your terminal theme.
 
-![LARPer Rust TUI — Split Workspace & Markdown Preview](docs/screenshots/tui-preview.png)
+![LARPer Rust TUI Active Demo](docs/screenshots/larper-demo.gif)
 
 ---
 
@@ -23,15 +23,15 @@ Local-first Markdown knowledge base, task scheduler, hybrid RAG agent, and offli
 
 ### Workspace Views
 
-| Monthly Calendar & Day Tasks | Agentic RAG Assistant |
+| Notes & Markdown Preview | Monthly Calendar & Day Tasks |
 | :---: | :---: |
-| ![Calendar view](docs/screenshots/tui-calendar.png) | ![Agent view](docs/screenshots/tui-agent.png) |
+| ![Preview view](docs/screenshots/tui-preview.png) | ![Calendar view](docs/screenshots/tui-calendar.png) |
 
-### Modals & Workflows
+### Agent, Search & Task Scheduler
 
-| Task Editor & Inline Schedule Picker | Vault-Wide Fuzzy + Hybrid Search |
-| :---: | :---: |
-| ![Task modal](docs/screenshots/tui-task-modal.png) | ![Search modal](docs/screenshots/tui-search.png) |
+| Agentic RAG Assistant | Task Editor & Inline Schedule Picker | Vault-Wide Fuzzy + Hybrid Search |
+| :---: | :---: | :---: |
+| ![Agent view](docs/screenshots/tui-agent.png) | ![Task modal](docs/screenshots/tui-task-modal.png) | ![Search modal](docs/screenshots/tui-search.png) |
 
 ---
 
@@ -252,10 +252,7 @@ Contributions, bug reports, and feature ideas are warmly welcome—see [CONTRIBU
 
 ## License
 
-Dual-licensed under either of:
+Licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE)).
 
-- **MIT License** ([LICENSE-MIT](LICENSE-MIT))
-- **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE))
-
-at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in LARPer by you, as defined in the Apache-2.0 license, shall be dual-licensed as above without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in LARPer by you, as defined in the Apache-2.0 license, shall be licensed under Apache-2.0 without any additional terms or conditions.
 
