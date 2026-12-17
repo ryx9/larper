@@ -232,27 +232,44 @@ class DevWorkspaceApp(App):
         *,
         skip_reply_log: bool = False,
     ):
-        self._ensure_capture_file()
-        item = store.add_item(text, date=due_date)
-        if item:
+        target_file = self._ensure_capture_file()
+        store.add_item(text, date=due_date)
+        if not skip_reply_log:
+            self._log_agent(reply or f"Task captured: {text}")
+        self._set_status(f"task: {text[:40]}")
+        asyncio.create_task(
+            self._persist_tui_task(
+                text=text,
+                due_date=due_date,
+                tags=tags,
+                file_path=target_file,
+            )
+        )
+
+    async def _persist_tui_task(
+        self,
+        *,
+        text: str,
+        due_date: str | None,
+        tags: list[str] | None,
+        file_path: str | None,
+    ) -> None:
+        try:
+            from src.services.tasks_service import create_task
+
+            await create_task(
+                title=text,
+                due_date=due_date,
+                tags=tags,
+                file_path=file_path,
+            )
             try:
-                self.query_one("#todos-panel", TodosPanel).add_todo(item)
+                self.query_one("#todos-panel", TodosPanel).refresh_todos()
             except NoMatches:
                 pass
-            tag_text = " ".join(f"#{t}" for t in tags or [] if f"#{t}" not in text)
-            due_text = f" @due {due_date}" if due_date else ""
-            line = f"- [ ] {text}{due_text}" + (f" {tag_text}" if tag_text else "")
-            path = store.append_line_to_current_file(line)
-            if not skip_reply_log:
-                self._log_agent(reply or f"Task captured: {text}")
-            self._set_status(f"task: {text[:40]}")
-            if path:
-                asyncio.create_task(self._parse_note_now(path))
-        else:
-            # No capture file yet — still show the reply
-            if not skip_reply_log:
-                self._log_agent(reply or f"Task captured: {text}")
-            self._set_status(f"task: {text[:40]}")
+            self._refresh_notes()
+        except Exception as e:
+            self._log_agent(f"Failed to persist task: {e}")
 
     def _add_event(
         self,

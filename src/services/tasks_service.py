@@ -8,7 +8,8 @@ from typing import Any
 
 from src.ingestion.db.connection import get_connection
 from src.services.exceptions import NotFoundError, RevisionConflictError, ValidationError
-from src.services.notes_service import parse_and_persist_note
+from src.services.locks import get_note_lock
+from src.services.notes_service import _parse_and_persist_note_unlocked
 from src.services.workspace import display_path, find_note_path, get_active_folder
 
 log = logging.getLogger(__name__)
@@ -16,11 +17,53 @@ log = logging.getLogger(__name__)
 TASK_PREFIX_RE = re.compile(
     r"^(\s*)(?:[-*]\s+)?(todo|done)\s*:\s*(.+)$", re.IGNORECASE
 )
+CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+)\[([ xX])\](.*?)$")
 _UNSET = object()
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _clean_tags(raw: list[str] | str | None) -> list[str]:
+    if not raw:
+        return []
+    items = raw.split(",") if isinstance(raw, str) else list(raw)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        tag = str(item).strip().lstrip("#")
+        if not tag or tag.lower() == "none":
+            continue
+        key = tag.lower()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(tag)
+    return cleaned
+
+
+def _clean_optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() == "none":
+        return None
+    return text
+
+
+def _is_task_line(line: str) -> bool:
+    body = line.rstrip("\r\n")
+    return bool(CHECKBOX_RE.match(body) or TASK_PREFIX_RE.match(body))
+
+
+def _normalize_task_line(line: str | None) -> str:
+    text = (line or "").strip().removesuffix("\r").strip()
+    text = re.sub(r"^(?:[-*]\s+)?\[\s\]\s*", "TODO: ", text)
+    text = re.sub(r"^(?:[-*]\s+)?\[[xX]\]\s*", "DONE: ", text)
+    text = re.sub(r"^(?:[-*]\s+)?todo\s*:\s*", "TODO: ", text, flags=re.IGNORECASE)
+    text = re.sub(r"^(?:[-*]\s+)?done\s*:\s*", "DONE: ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
 
 
 def format_due_date(value: str | None, today: date | None = None) -> str:
@@ -80,32 +123,38 @@ def format_markdown_task_line(
     tags: list[str] | None = None,
     recurrence: str | None = None,
     todoist_id: str | None = None,
+    todoist_project_name: str | None = None,
 ) -> str:
     checkbox = "[x]" if is_done else "[ ]"
     parts = [f"- {checkbox} {title.strip()}"]
-    if priority:
-        p = priority.strip().lower()
-        marker = {"high": "[!]", "medium": "[?]", "low": "[??]"}.get(p)
+    clean_priority = _clean_optional_str(priority)
+    if clean_priority:
+        marker = {"high": "[!]", "medium": "[?]", "low": "[??]"}.get(clean_priority.lower())
         if marker:
             parts.append(marker)
-    if due_date:
-        parts.append(f"@due {due_date.strip()}")
-    if recurrence:
-        parts.append(recurrence.strip())
-    if tags:
-        for t in tags:
-            clean = str(t).strip().lstrip("#")
-            if clean:
-                parts.append(f"#{clean}")
+    clean_due = _clean_optional_str(due_date)
+    if clean_due:
+        parts.append(f"@due {clean_due}")
+    clean_recurrence = _clean_optional_str(recurrence)
+    if clean_recurrence:
+        parts.append(clean_recurrence)
+    for clean_tag in _clean_tags(tags):
+        parts.append(f"#{clean_tag}")
+    clean_proj = _clean_optional_str(todoist_project_name)
+    if clean_proj:
+        if '"' not in clean_proj:
+            parts.append(f'proj:"{clean_proj}"')
+        elif "'" not in clean_proj:
+            parts.append(f"proj:'{clean_proj}'")
+        else:
+            parts.append(f"proj:{clean_proj}")
     if todoist_id:
         parts.append(f"<!-- todoist:{todoist_id} -->")
     return " ".join(parts)
 
 
 def _parse_tags(raw_tags: str | None) -> list[str]:
-    if not raw_tags:
-        return []
-    return [t.strip() for t in raw_tags.split(",") if t.strip()]
+    return _clean_tags(raw_tags)
 
 
 def _serialize_task_row(row: Any) -> dict[str, Any]:
@@ -265,6 +314,11 @@ async def create_task(
     if not clean_title:
         raise ValidationError("Task title is required")
 
+    clean_due = _clean_optional_str(due_date)
+    clean_priority = _clean_optional_str(priority)
+    clean_tags = _clean_tags(tags)
+    clean_recurrence = _clean_optional_str(recurrence)
+
     target_path: Path | None = None
     if note_id is not None:
         async with get_connection() as conn:
@@ -285,34 +339,45 @@ async def create_task(
         day = date.today().isoformat()
         target_path = (get_active_folder() / "journals" / f"{day}.md").resolve()
 
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    is_new_file = not target_path.exists()
-    if is_new_file:
-        header = target_path.stem
-        existing = f"# {header}\n\n"
-    else:
-        existing = target_path.read_text(encoding="utf-8")
-
     line = format_markdown_task_line(
         clean_title,
         is_done=False,
-        due_date=due_date,
-        priority=priority,
-        tags=tags,
-        recurrence=recurrence,
+        due_date=clean_due,
+        priority=clean_priority,
+        tags=clean_tags,
+        recurrence=clean_recurrence,
     )
-    sep = "" if not existing or existing.endswith("\n") else "\n"
-    new_content = f"{existing}{sep}{line}\n"
-    target_path.write_text(new_content, encoding="utf-8")
+    target_norm = _normalize_task_line(line)
 
-    note = await parse_and_persist_note(
-        target_path,
-        new_content,
-        event_type="created" if is_new_file else "modified",
-        schedule_embeddings=schedule_embeddings,
-    )
-    if not note:
-        raise ValidationError("Failed to parse note after task creation")
+    async with get_note_lock(target_path):
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        is_new_file = not target_path.exists()
+        if is_new_file:
+            header = target_path.stem
+            existing = f"# {header}\n\n"
+        else:
+            existing = target_path.read_text(encoding="utf-8")
+
+        already_present = any(
+            _is_task_line(existing_line)
+            and _normalize_task_line(existing_line) == target_norm
+            for existing_line in existing.splitlines()
+        )
+        if already_present:
+            new_content = existing
+        else:
+            sep = "" if not existing or existing.endswith("\n") else "\n"
+            new_content = f"{existing}{sep}{line}\n"
+            target_path.write_text(new_content, encoding="utf-8")
+
+        note = await _parse_and_persist_note_unlocked(
+            target_path,
+            new_content,
+            event_type="created" if is_new_file else "modified",
+            schedule_embeddings=schedule_embeddings,
+        )
+        if not note:
+            raise ValidationError("Failed to parse note after task creation")
 
     async with get_connection() as conn:
         cursor = await conn.execute(
@@ -327,13 +392,19 @@ async def create_task(
         if not row:
             cursor = await conn.execute(
                 """
-                SELECT id FROM tasks
+                SELECT id, raw_text FROM tasks
                 WHERE note_id = ? AND is_deleted = 0
-                ORDER BY id DESC LIMIT 1
+                ORDER BY id DESC
                 """,
                 (note["id"],),
             )
-            row = await cursor.fetchone()
+            candidates = await cursor.fetchall()
+            for candidate in candidates:
+                if _normalize_task_line(candidate["raw_text"]) == target_norm:
+                    row = candidate
+                    break
+            if not row and candidates:
+                row = candidates[0]
 
     if not row:
         raise ValidationError("Task could not be persisted")
@@ -356,16 +427,105 @@ def _find_task_line_index(
                 return idx
 
     if raw_text:
-        target_norm = raw_text.strip().removeprefix("- ").removeprefix("* ").strip()
+        target_stripped = raw_text.strip().removeprefix("- ").removeprefix("* ").strip()
         for idx, line in enumerate(lines):
             body = line.rstrip("\r\n").strip().removeprefix("- ").removeprefix("* ").strip()
-            if body == target_norm:
+            if body == target_stripped:
                 return idx
 
-    for idx, line in enumerate(lines):
-        if title and title in line:
-            return idx
+        target_norm = _normalize_task_line(raw_text)
+        for idx, line in enumerate(lines):
+            if _is_task_line(line) and _normalize_task_line(line) == target_norm:
+                return idx
+
+    clean_title = (title or "").strip()
+    if clean_title:
+        for idx, line in enumerate(lines):
+            if _is_task_line(line) and clean_title in line:
+                return idx
     return None
+
+
+def _dedupe_task_lines(
+    lines: list[str],
+    keep_idx: int,
+    *,
+    todolist_id: str | None = None,
+    new_normalized: str | None = None,
+) -> list[str]:
+    marker = f"<!-- todoist:{todolist_id} -->" if todolist_id else None
+    result: list[str] = []
+    for idx, line in enumerate(lines):
+        if idx == keep_idx:
+            result.append(line)
+            continue
+        if marker and marker in line:
+            continue
+        if (
+            new_normalized
+            and _is_task_line(line)
+            and _normalize_task_line(line) == new_normalized
+        ):
+            continue
+        result.append(line)
+    return result
+
+
+def _mutate_markdown_task_status(
+    file_path: str | Path,
+    *,
+    title: str,
+    is_done: bool,
+    raw_text: str | None = None,
+    todolist_id: str | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """Toggle checkbox or todo/done status in markdown and return (changed, content, new_line)."""
+    try:
+        fp = find_note_path(str(file_path))
+    except ValueError:
+        return False, None, None
+    if not fp.is_file():
+        return False, None, None
+
+    original = fp.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
+    idx = _find_task_line_index(
+        lines, raw_text=raw_text, title=title.strip(), todolist_id=todolist_id
+    )
+    if idx is None:
+        return False, None, None
+
+    line = lines[idx]
+    body_line = line.rstrip("\r\n")
+    newline = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+
+    cb_match = CHECKBOX_RE.match(body_line)
+    if cb_match:
+        prefix = cb_match.group(1)
+        rest = cb_match.group(3)
+        new_box = "[x]" if is_done else "[ ]"
+        updated_body = f"{prefix}{new_box}{rest}"
+        lines[idx] = f"{updated_body}{newline}"
+    else:
+        match = TASK_PREFIX_RE.match(body_line)
+        if not match:
+            return False, None, None
+        prefix = match.group(1)
+        task_body = match.group(3)
+        new_status = "done" if is_done else "todo"
+        updated_body = f"{prefix}{new_status}: {task_body}"
+        lines[idx] = f"{updated_body}{newline}"
+
+    lines = _dedupe_task_lines(
+        lines,
+        idx,
+        todolist_id=todolist_id,
+        new_normalized=_normalize_task_line(updated_body),
+    )
+    updated_content = "".join(lines)
+    if updated_content != original:
+        fp.write_text(updated_content, encoding="utf-8")
+    return True, updated_content, updated_body.strip()
 
 
 def update_markdown_task_status(
@@ -377,43 +537,14 @@ def update_markdown_task_status(
     todolist_id: str | None = None,
 ) -> bool:
     """Toggle checkbox or todo/done status for a task inside its markdown note."""
-    try:
-        fp = find_note_path(str(file_path))
-    except ValueError:
-        return False
-    if not fp.is_file():
-        return False
-
-    original = fp.read_text(encoding="utf-8")
-    lines = original.splitlines(keepends=True)
-    idx = _find_task_line_index(
-        lines, raw_text=raw_text, title=title.strip(), todolist_id=todolist_id
+    changed, _, _ = _mutate_markdown_task_status(
+        file_path,
+        title=title,
+        is_done=is_done,
+        raw_text=raw_text,
+        todolist_id=todolist_id,
     )
-    if idx is None:
-        return False
-
-    line = lines[idx]
-    body_line = line.rstrip("\r\n")
-    newline = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
-
-    cb_match = re.match(r"^(\s*[-*]\s+)\[([ xX])\](.*?)$", body_line)
-    if cb_match:
-        prefix = cb_match.group(1)
-        rest = cb_match.group(3)
-        new_box = "[x]" if is_done else "[ ]"
-        lines[idx] = f"{prefix}{new_box}{rest}{newline}"
-        fp.write_text("".join(lines), encoding="utf-8")
-        return True
-
-    match = TASK_PREFIX_RE.match(body_line)
-    if match:
-        prefix = match.group(1)
-        task_body = match.group(3)
-        new_status = "done" if is_done else "todo"
-        lines[idx] = f"{prefix}{new_status}: {task_body}{newline}"
-        fp.write_text("".join(lines), encoding="utf-8")
-        return True
-    return False
+    return changed
 
 
 def _replace_markdown_task_line(
@@ -423,28 +554,37 @@ def _replace_markdown_task_line(
     old_title: str,
     new_line: str,
     todolist_id: str | None = None,
-) -> bool:
+) -> tuple[bool, str | None]:
     try:
         fp = find_note_path(str(file_path))
     except ValueError:
-        return False
+        return False, None
     if not fp.is_file():
-        return False
+        return False, None
 
-    lines = fp.read_text(encoding="utf-8").splitlines(keepends=True)
+    original = fp.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
     idx = _find_task_line_index(
         lines, raw_text=old_raw_text, title=old_title, todolist_id=todolist_id
     )
     if idx is None:
-        return False
+        return False, None
 
     line = lines[idx]
     newline = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
     indent_match = re.match(r"^(\s*)", line)
     indent = indent_match.group(1) if indent_match else ""
     lines[idx] = f"{indent}{new_line}{newline}"
-    fp.write_text("".join(lines), encoding="utf-8")
-    return True
+    lines = _dedupe_task_lines(
+        lines,
+        idx,
+        todolist_id=todolist_id,
+        new_normalized=_normalize_task_line(new_line),
+    )
+    updated_content = "".join(lines)
+    if updated_content != original:
+        fp.write_text(updated_content, encoding="utf-8")
+    return True, updated_content
 
 
 def _remove_markdown_task_line(
@@ -453,24 +593,52 @@ def _remove_markdown_task_line(
     raw_text: str | None,
     title: str,
     todolist_id: str | None = None,
-) -> bool:
+) -> tuple[bool, str | None]:
     try:
         fp = find_note_path(str(file_path))
     except ValueError:
-        return False
+        return False, None
     if not fp.is_file():
-        return False
+        return False, None
 
-    lines = fp.read_text(encoding="utf-8").splitlines(keepends=True)
+    original = fp.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
     idx = _find_task_line_index(
         lines, raw_text=raw_text, title=title, todolist_id=todolist_id
     )
     if idx is None:
-        return False
+        return False, None
 
-    del lines[idx]
-    fp.write_text("".join(lines), encoding="utf-8")
-    return True
+    marker = f"<!-- todoist:{todolist_id} -->" if todolist_id else None
+    new_lines: list[str] = []
+    for i, line in enumerate(lines):
+        if i == idx:
+            continue
+        if marker and marker in line:
+            continue
+        new_lines.append(line)
+
+    updated_content = "".join(new_lines)
+    if updated_content != original:
+        fp.write_text(updated_content, encoding="utf-8")
+    return True, updated_content
+
+
+async def _sync_note_raw_content(
+    conn: Any, note_id: int | None, updated_content: str | None, now: str
+) -> None:
+    if not note_id or updated_content is None:
+        return
+    await conn.execute(
+        """
+        UPDATE notes
+        SET raw_content = ?,
+            updated_at = ?,
+            revision = COALESCE(revision, 1) + 1
+        WHERE id = ? AND raw_content != ?
+        """,
+        (updated_content, now, note_id, updated_content),
+    )
 
 
 async def update_task(
@@ -514,10 +682,21 @@ async def update_task(
     if not new_title:
         raise ValidationError("Task title cannot be empty")
     new_done = current["is_done"] if is_done is _UNSET or is_done is None else bool(is_done)
-    new_due = current["due_date"] if due_date is _UNSET else due_date
-    new_priority = current["priority"] if priority is _UNSET else priority
-    new_tags = current["tags"] if tags is _UNSET else (list(tags) if tags else [])
-    new_recurrence = current["recurrence"] if recurrence is _UNSET else recurrence
+    new_due = current["due_date"] if due_date is _UNSET else _clean_optional_str(due_date)
+    new_priority = (
+        current["priority"] if priority is _UNSET else _clean_optional_str(priority)
+    )
+    new_tags = current["tags"] if tags is _UNSET else _clean_tags(tags)
+    new_recurrence = (
+        current["recurrence"]
+        if recurrence is _UNSET
+        else _clean_optional_str(recurrence)
+    )
+    project_name = (
+        row["todoist_project_name"]
+        if "todoist_project_name" in row.keys()
+        else None
+    )
 
     only_status_changed = (
         title is _UNSET
@@ -528,79 +707,97 @@ async def update_task(
         and is_done is not _UNSET
     )
 
-    new_raw_text = current["raw_text"]
-    if row["file_path"]:
-        if only_status_changed:
-            update_markdown_task_status(
-                row["file_path"],
-                title=current["title"],
-                is_done=new_done,
-                raw_text=current["raw_text"],
-                todolist_id=row["todolist_id"],
-            )
-            if re.match(r"^\s*(?:[-*]\s+)?\[[ xX]\]", new_raw_text):
-                new_raw_text = re.sub(
-                    r"^(\s*(?:[-*]\s+)?)\[[ xX]\]",
-                    rf"\1[{'x' if new_done else ' '}]",
-                    new_raw_text,
-                    count=1,
+    async def _apply_update() -> None:
+        nonlocal new_raw_text
+        updated_content: str | None = None
+        if row["file_path"]:
+            if only_status_changed:
+                _, updated_content, _ = _mutate_markdown_task_status(
+                    row["file_path"],
+                    title=current["title"],
+                    is_done=new_done,
+                    raw_text=current["raw_text"],
+                    todolist_id=row["todolist_id"],
                 )
-            elif TASK_PREFIX_RE.match(new_raw_text):
-                new_raw_text = TASK_PREFIX_RE.sub(
-                    lambda m: f"{m.group(1)}{'done' if new_done else 'todo'}: {m.group(3)}",
-                    new_raw_text,
-                    count=1,
+                if re.match(r"^\s*(?:[-*]\s+)?\[[ xX]\]", new_raw_text):
+                    new_raw_text = re.sub(
+                        r"^(\s*(?:[-*]\s+)?)\[[ xX]\]",
+                        rf"\1[{'x' if new_done else ' '}]",
+                        new_raw_text,
+                        count=1,
+                    )
+                elif TASK_PREFIX_RE.match(new_raw_text):
+                    new_raw_text = TASK_PREFIX_RE.sub(
+                        lambda m: f"{m.group(1)}{'done' if new_done else 'todo'}: {m.group(3)}",
+                        new_raw_text,
+                        count=1,
+                    )
+            else:
+                new_line = format_markdown_task_line(
+                    new_title,
+                    is_done=new_done,
+                    due_date=new_due,
+                    priority=new_priority,
+                    tags=new_tags,
+                    recurrence=new_recurrence,
+                    todoist_id=row["todolist_id"],
+                    todoist_project_name=project_name,
                 )
-        else:
-            new_line = format_markdown_task_line(
-                new_title,
-                is_done=new_done,
-                due_date=new_due,
-                priority=new_priority,
-                tags=new_tags,
-                recurrence=new_recurrence,
-                todoist_id=row["todolist_id"],
-            )
-            _replace_markdown_task_line(
-                row["file_path"],
-                old_raw_text=current["raw_text"],
-                old_title=current["title"],
-                new_line=new_line,
-                todolist_id=row["todolist_id"],
-            )
-            new_raw_text = new_line
+                _, updated_content = _replace_markdown_task_line(
+                    row["file_path"],
+                    old_raw_text=current["raw_text"],
+                    old_title=current["title"],
+                    new_line=new_line,
+                    todolist_id=row["todolist_id"],
+                )
+                new_raw_text = new_line
 
-    tags_str = ",".join(t.strip().lstrip("#") for t in new_tags if str(t).strip()) or None
-    now = _utc_now()
-    async with get_connection() as conn:
-        await conn.execute(
-            """
-            UPDATE tasks
-            SET title = ?,
-                raw_text = ?,
-                is_done = ?,
-                due_date = ?,
-                priority = ?,
-                tags = ?,
-                recurrence = ?,
-                sync_status = 'pending',
-                revision = COALESCE(revision, 1) + 1,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                new_title,
-                new_raw_text,
-                1 if new_done else 0,
-                new_due,
-                new_priority,
-                tags_str,
-                new_recurrence,
-                now,
-                task_id,
-            ),
-        )
-        await conn.commit()
+        tags_str = ",".join(new_tags) or None
+        now = _utc_now()
+        async with get_connection() as conn:
+            await conn.execute(
+                """
+                UPDATE tasks
+                SET title = ?,
+                    raw_text = ?,
+                    is_done = ?,
+                    due_date = ?,
+                    priority = ?,
+                    tags = ?,
+                    recurrence = ?,
+                    sync_status = 'pending',
+                    revision = COALESCE(revision, 1) + 1,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_title,
+                    new_raw_text,
+                    1 if new_done else 0,
+                    new_due,
+                    new_priority,
+                    tags_str,
+                    new_recurrence,
+                    now,
+                    task_id,
+                ),
+            )
+            await _sync_note_raw_content(conn, row["note_id"], updated_content, now)
+            await conn.commit()
+
+    new_raw_text = current["raw_text"]
+    note_lock = None
+    if row["file_path"]:
+        try:
+            note_lock = get_note_lock(find_note_path(str(row["file_path"])))
+        except ValueError:
+            note_lock = None
+
+    if note_lock is not None:
+        async with note_lock:
+            await _apply_update()
+    else:
+        await _apply_update()
 
     try:
         from src.ingestion.sync_worker import trigger_sync
@@ -645,28 +842,44 @@ async def delete_task(
             server_state=current,
         )
 
-    if row["file_path"]:
-        _remove_markdown_task_line(
-            row["file_path"],
-            raw_text=row["raw_text"],
-            title=row["title"],
-            todolist_id=row["todolist_id"],
-        )
+    async def _apply_delete() -> None:
+        updated_content: str | None = None
+        if row["file_path"]:
+            _, updated_content = _remove_markdown_task_line(
+                row["file_path"],
+                raw_text=row["raw_text"],
+                title=row["title"],
+                todolist_id=row["todolist_id"],
+            )
 
-    now = _utc_now()
-    async with get_connection() as conn:
-        await conn.execute(
-            """
-            UPDATE tasks
-            SET is_deleted = 1,
-                sync_status = 'local',
-                revision = COALESCE(revision, 1) + 1,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (now, task_id),
-        )
-        await conn.commit()
+        now = _utc_now()
+        async with get_connection() as conn:
+            await conn.execute(
+                """
+                UPDATE tasks
+                SET is_deleted = 1,
+                    sync_status = 'local',
+                    revision = COALESCE(revision, 1) + 1,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (now, task_id),
+            )
+            await _sync_note_raw_content(conn, row["note_id"], updated_content, now)
+            await conn.commit()
+
+    note_lock = None
+    if row["file_path"]:
+        try:
+            note_lock = get_note_lock(find_note_path(str(row["file_path"])))
+        except ValueError:
+            note_lock = None
+
+    if note_lock is not None:
+        async with note_lock:
+            await _apply_delete()
+    else:
+        await _apply_delete()
 
     try:
         from src.ingestion.sync_worker import trigger_sync

@@ -1,10 +1,12 @@
 import { useRouter } from "expo-router";
 import {
   ArrowRight,
+  CalendarDays,
   CheckCircle2,
   FilePlus2,
   LayoutGrid,
   ListPlus,
+  Plus,
   QrCode,
   Settings,
   Sparkles,
@@ -29,6 +31,7 @@ import { Button } from "@/components/ui/Button";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Chip } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
+import { addDaysIso } from "@/lib/calendar";
 import { todayIsoDate } from "@/lib/markdown";
 import { useApp } from "@/providers/AppProvider";
 import type { LocalNote, LocalTask } from "@/types/api";
@@ -55,6 +58,7 @@ export default function DashboardScreen() {
   const [captureKind, setCaptureKind] = useState<"note" | "task">("note");
   const [captureTitle, setCaptureTitle] = useState("");
   const [captureBody, setCaptureBody] = useState("");
+  const [captureDueDate, setCaptureDueDate] = useState<string | null>(todayIsoDate());
   const [captureFeedback, setCaptureFeedback] = useState<string | null>(null);
   const [savingCapture, setSavingCapture] = useState(false);
 
@@ -119,7 +123,7 @@ export default function DashboardScreen() {
       } else {
         await createTask({
           title: trimmedTitle || trimmedBody,
-          dueDate: todayIsoDate(),
+          dueDate: captureDueDate,
           priority: "medium",
         });
         setCaptureFeedback("Task added locally & queued for laptop sync");
@@ -235,13 +239,27 @@ export default function DashboardScreen() {
               <CheckCircle2 size={18} color={palette.sage} />
               <Text variant="h2">Today&apos;s Workload</Text>
             </View>
-            <Pressable
-              onPress={() => router.push("/(tabs)/tasks")}
-              className="flex-row items-center gap-1"
-            >
-              <Text className="text-xs font-semibold text-sage">All Tasks</Text>
-              <ArrowRight size={13} color={palette.sage} />
-            </Pressable>
+            <View className="flex-row items-center gap-2">
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: "/(tabs)/tasks", params: { view: "calendar" } })
+                }
+                hitSlop={6}
+                className="flex-row items-center gap-1 rounded-full border border-border bg-elevated px-2.5 py-1 active:opacity-80"
+              >
+                <CalendarDays size={12} color={palette.sage} />
+                <Text className="text-[11px] font-semibold text-sage">Calendar</Text>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: "/(tabs)/capture", params: { mode: "task" } })
+                }
+                hitSlop={6}
+                className="h-7 w-7 items-center justify-center rounded-full bg-amber active:opacity-80"
+              >
+                <Plus size={14} color="#FFFFFF" />
+              </Pressable>
+            </View>
           </CardHeader>
 
           <View className="mb-3 flex-row gap-2">
@@ -284,6 +302,15 @@ export default function DashboardScreen() {
                   onPress={(t) => router.push(`/task/${encodeURIComponent(t.local_id)}`)}
                 />
               ))}
+              <Pressable
+                onPress={() => router.push("/(tabs)/tasks")}
+                className="mt-1 flex-row items-center justify-center gap-1 rounded-xl border border-border bg-elevated py-2 active:opacity-80"
+              >
+                <Text className="text-xs font-semibold text-sage">
+                  Open All Tasks & Calendar
+                </Text>
+                <ArrowRight size={13} color={palette.sage} />
+              </Pressable>
             </View>
           )}
         </Card>
@@ -337,7 +364,30 @@ export default function DashboardScreen() {
                 textAlignVertical="top"
                 className="min-h-[84px] rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[14px] text-ink"
               />
-            ) : null}
+            ) : (
+              <View className="flex-row flex-wrap gap-1.5">
+                <Chip
+                  label="Today"
+                  selected={captureDueDate === todayIsoDate()}
+                  onPress={() => setCaptureDueDate(todayIsoDate())}
+                />
+                <Chip
+                  label="Tomorrow"
+                  selected={captureDueDate === addDaysIso(1)}
+                  onPress={() => setCaptureDueDate(addDaysIso(1))}
+                />
+                <Chip
+                  label="+7d"
+                  selected={captureDueDate === addDaysIso(7)}
+                  onPress={() => setCaptureDueDate(addDaysIso(7))}
+                />
+                <Chip
+                  label="No Due"
+                  selected={captureDueDate === null}
+                  onPress={() => setCaptureDueDate(null)}
+                />
+              </View>
+            )}
 
             <View className="flex-row items-center justify-between gap-2">
               <View className="flex-1">

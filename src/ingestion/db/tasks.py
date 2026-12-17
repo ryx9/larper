@@ -26,25 +26,58 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
         )
 
         cursor = await conn.execute(
-            "SELECT * FROM tasks WHERE note_id=? AND is_deleted=0", (note_id,)
+            "SELECT * FROM tasks WHERE note_id=? AND is_deleted=0 ORDER BY id ASC",
+            (note_id,),
         )
-        existing_tasks = await cursor.fetchall()
-        existing_map = {row['title']: row for row in existing_tasks}
+        existing_tasks = list(await cursor.fetchall())
 
-        new_titles = set()
         consumed_ids: set[int] = set()
+        seen_todoist_ids: set[str] = set()
         updated_count = 0
         inserted_count = 0
 
+        def _pick_existing(task_item: dict) -> object | None:
+            task_title = task_item['title']
+            task_norm = _normalized_raw_text(task_item['raw_text'])
+            task_due = task_item.get('due_date')
+
+            # 1. Exact normalized raw_text match among unconsumed rows
+            for row in existing_tasks:
+                if row['id'] in consumed_ids:
+                    continue
+                if _normalized_raw_text(row['raw_text']) == task_norm:
+                    return row
+
+            # 2. Same (title, due_date) among unconsumed rows
+            for row in existing_tasks:
+                if row['id'] in consumed_ids:
+                    continue
+                if row['title'] == task_title and row['due_date'] == task_due:
+                    return row
+
+            # 3. Same title among unconsumed rows
+            for row in existing_tasks:
+                if row['id'] in consumed_ids:
+                    continue
+                if row['title'] == task_title:
+                    return row
+
+            return None
+
         for task in tasks:
             title = task['title']
-            new_titles.add(title)
+            todoist_id = task.get('todoist_id')
+            if todoist_id:
+                todoist_key = str(todoist_id)
+                if todoist_key in seen_todoist_ids:
+                    continue
+                seen_todoist_ids.add(todoist_key)
 
             linked_row = None
-            if task.get('todoist_id'):
+            if todoist_id:
                 cursor = await conn.execute(
-                    "SELECT * FROM tasks WHERE todolist_id=?",
-                    (task['todoist_id'],),
+                    "SELECT * FROM tasks WHERE todolist_id=? ORDER BY is_deleted ASC, id ASC LIMIT 1",
+                    (todoist_id,),
                 )
                 linked_row = await cursor.fetchone()
 
@@ -92,8 +125,8 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                 updated_count += 1
                 continue
 
-            if title in existing_map:
-                old = existing_map[title]
+            old = _pick_existing(task)
+            if old is not None:
                 consumed_ids.add(old['id'])
                 due_timezone = (
                     old['todoist_due_timezone']
@@ -154,10 +187,10 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                 inserted_count += 1
                 any_sync_change = True
 
-        # Mark tasks not in new list as deleted
+        # Soft-delete every previously active task row for this note that wasn't matched
         deleted_count = 0
-        for title, row in existing_map.items():
-            if title not in new_titles and row['id'] not in consumed_ids:
+        for row in existing_tasks:
+            if row['id'] not in consumed_ids:
                 await conn.execute("""
                     UPDATE tasks
                     SET is_deleted=1, sync_status='local',

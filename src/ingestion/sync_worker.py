@@ -259,7 +259,15 @@ def _update_note_task(
         if selected is None and len(exact_matches) == 1:
             selected = exact_matches[0]
         if selected is None:
-            title_matches = [index for index, line in enumerate(lines) if old_title in line]
+            title_matches = [
+                index
+                for index, line in enumerate(lines)
+                if old_title in line
+                and (
+                    re.match(r"^\s*[-*]\s+\[[ xX]\]", line)
+                    or re.match(r"^\s*(?:[-*]\s+)?(?:todo|done)\s*:", line, re.IGNORECASE)
+                )
+            ]
             if len(title_matches) == 1:
                 selected = title_matches[0]
         if selected is not None:
@@ -280,9 +288,18 @@ def _update_note_task(
                 updated_line = f"{prefix_match.group(1)}{status}: {new_raw_text[6:]}{newline}"
             else:
                 updated_line = f"{new_raw_text}{newline}"
-            if updated_line != line:
-                lines[index] = updated_line
-                path.write_text("".join(lines), encoding="utf-8")
+            lines[index] = updated_line
+            if marker:
+                marker_str = marker.group(0)
+                deduped = [
+                    l for i, l in enumerate(lines)
+                    if i == index or marker_str not in l
+                ]
+            else:
+                deduped = lines
+            new_doc = "".join(deduped)
+            if new_doc != "".join(lines) or updated_line != line:
+                path.write_text(new_doc, encoding="utf-8")
     except OSError:
         log.exception("Could not update Markdown task in %s", path)
 
@@ -303,7 +320,11 @@ def _format_markdown_task(
     project_name: str | None,
     todoist_id: str,
 ) -> str:
-    metadata = [f"#{label}" for label in labels]
+    metadata = [
+        f"#{str(label).strip().lstrip('#')}"
+        for label in labels
+        if str(label).strip() and str(label).strip().lower() != "none"
+    ]
     priority_marker = {2: "[??]", 3: "[?]", 4: "[!]"}.get(priority)
     if priority_marker:
         metadata.append(priority_marker)

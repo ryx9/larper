@@ -67,17 +67,39 @@ export function WidgetPreviewCard({
           </Text>
         </View>
 
-        <View
-          style={{ backgroundColor: pal.accentSoft }}
-          className="rounded-full px-2.5 py-0.5"
-        >
-          <Text style={{ color: pal.accent }} className="text-[11px] font-semibold">
-            {kind === "tasks"
-              ? `${snapshot.stats.activeCount} left`
-              : kind === "capture"
-              ? `${snapshot.stats.overdueCount} overdue`
-              : snapshot.pinnedNote?.updatedLabel || "Ready"}
-          </Text>
+        <View className="flex-row items-center gap-1.5">
+          {kind === "tasks" ? (
+            <>
+              <View
+                style={{ backgroundColor: pal.accentSoft }}
+                className="rounded-full px-2 py-0.5"
+              >
+                <Text style={{ color: pal.accent }} className="text-[11px] font-semibold">
+                  📅
+                </Text>
+              </View>
+              <View
+                style={{ backgroundColor: pal.accent }}
+                className="rounded-full px-2 py-0.5"
+              >
+                <Text style={{ color: pal.onAccent }} className="text-[11px] font-bold">
+                  +
+                </Text>
+              </View>
+            </>
+          ) : null}
+          <View
+            style={{ backgroundColor: pal.accentSoft }}
+            className="rounded-full px-2.5 py-0.5"
+          >
+            <Text style={{ color: pal.accent }} className="text-[11px] font-semibold">
+              {kind === "tasks"
+                ? `${snapshot.stats.activeCount} left`
+                : kind === "capture"
+                ? `${snapshot.stats.overdueCount} overdue`
+                : snapshot.pinnedNote?.updatedLabel || "Ready"}
+            </Text>
+          </View>
         </View>
       </View>
 

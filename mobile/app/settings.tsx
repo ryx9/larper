@@ -60,7 +60,7 @@ export default function SettingsScreen() {
     triggerSync,
   } = useApp();
 
-  const appVersion = Constants.expoConfig?.version ?? "1.0.7";
+  const appVersion = Constants.expoConfig?.version ?? "1.0.8";
 
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
   const [apiToken, setApiToken] = useState(settings.apiToken);

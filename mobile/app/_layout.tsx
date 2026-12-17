@@ -34,8 +34,12 @@ function RootNavigator() {
         }
         if (host === "capture") {
           const modeParam = parsed.searchParams.get("mode");
+          const dueDateParam = parsed.searchParams.get("dueDate");
           const mode = modeParam === "task" ? "task" : "note";
-          router.push({ pathname: "/(tabs)/capture", params: { mode } });
+          router.push({
+            pathname: "/(tabs)/capture",
+            params: dueDateParam ? { mode, dueDate: dueDateParam } : { mode },
+          });
           return;
         }
         if (host === "ask") {
@@ -55,7 +59,12 @@ function RootNavigator() {
           return;
         }
         if (host === "tasks") {
-          router.push("/(tabs)/tasks");
+          const viewParam = parsed.searchParams.get("view");
+          const dateParam = parsed.searchParams.get("date");
+          const params: Record<string, string> = {};
+          if (viewParam === "calendar" || viewParam === "list") params.view = viewParam;
+          if (dateParam) params.date = dateParam;
+          router.push({ pathname: "/(tabs)/tasks", params });
           return;
         }
         if (host === "notes") {

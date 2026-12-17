@@ -492,8 +492,13 @@ export default function WidgetsStudioScreen() {
               />
             </View>
 
-            <View className="flex-row items-center justify-between py-1">
-              <Text variant="body">Tap task on home screen to complete</Text>
+            <View className="flex-row items-center justify-between gap-3 py-1">
+              <View className="flex-1">
+                <Text variant="body">Checkbox toggles on home screen</Text>
+                <Text variant="caption">
+                  Tap ○ to complete inline; tap the task text to edit or reschedule in Calendar
+                </Text>
+              </View>
               <Switch
                 value={widgetConfigs.tasks.tapToToggle}
                 onValueChange={(v) =>

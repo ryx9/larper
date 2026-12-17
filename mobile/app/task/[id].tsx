@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { Check, FileText, Trash2 } from "lucide-react-native";
-import React, { useEffect, useState } from "react";
+import { CalendarDays, Check, FileText, Trash2 } from "lucide-react-native";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -12,20 +12,15 @@ import {
   View,
 } from "react-native";
 
+import { CalendarPicker } from "@/components/CalendarPicker";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Chip, Input } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
-import { todayIsoDate } from "@/lib/markdown";
+import { extractIsoDay, formatReadableIsoDay } from "@/lib/calendar";
 import { useApp } from "@/providers/AppProvider";
 import type { LocalTask, TaskPriority } from "@/types/api";
-
-function addDaysIso(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return todayIsoDate(d);
-}
 
 export default function TaskDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -47,17 +42,21 @@ export default function TaskDetailScreen() {
   const [dueDate, setDueDate] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [recurrence, setRecurrence] = useState<string | null>(null);
+  const [showCalendar, setShowCalendar] = useState(true);
   const [saving, setSaving] = useState(false);
+  const hydratedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!ready || !repository || !id) return;
     let active = true;
+    const decodedId = decodeURIComponent(id);
     void (async () => {
       try {
-        const found = await repository.getTaskById(decodeURIComponent(id));
+        const found = await repository.getTaskById(decodedId);
         if (!active) return;
         setTask(found);
-        if (found) {
+        if (found && hydratedIdRef.current !== found.local_id) {
+          hydratedIdRef.current = found.local_id;
           setTitle(found.title);
           setPriority(found.priority);
           setDueDate(found.due_date ?? "");
@@ -87,6 +86,15 @@ export default function TaskDetailScreen() {
     }
   };
 
+  const handleSelectCalendarDate = (isoDay: string | null) => {
+    if (!isoDay) {
+      setDueDate("");
+      return;
+    }
+    const timeSuffix = dueDate.includes("T") ? dueDate.slice(dueDate.indexOf("T")) : "";
+    setDueDate(`${isoDay}${timeSuffix}`);
+  };
+
   const handleSave = async () => {
     if (!task || !title.trim()) return;
     setSaving(true);
@@ -94,7 +102,7 @@ export default function TaskDetailScreen() {
       const parsedTags = tagsText
         .split(/[\s,]+/)
         .map((t) => t.replace(/^#/, "").trim())
-        .filter(Boolean);
+        .filter((t) => Boolean(t) && t.toLowerCase() !== "none");
       await updateTask(task.local_id, {
         title: title.trim(),
         priority,
@@ -153,6 +161,8 @@ export default function TaskDetailScreen() {
     );
   }
 
+  const dueDay = extractIsoDay(dueDate);
+
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -160,7 +170,7 @@ export default function TaskDetailScreen() {
     >
       <Stack.Screen
         options={{
-          title: "Task Details",
+          title: "Edit Task",
           headerRight: () => (
             <Pressable
               onPress={handleDelete}
@@ -178,15 +188,31 @@ export default function TaskDetailScreen() {
         contentContainerClassName="gap-4 px-4 pb-12 pt-3"
         keyboardShouldPersistTaps="handled"
       >
-        <View className="flex-row flex-wrap items-center gap-2">
-          <Badge
-            label={task.is_done ? "Completed" : task.is_overdue ? "Overdue" : "Active"}
-            variant={task.is_done ? "ok" : task.is_overdue ? "danger" : "sage"}
-          />
-          <Badge
-            label={task.sync_status === "synced" ? `Rev ${task.revision}` : task.sync_status}
-            variant={task.sync_status === "pending" ? "amber" : "default"}
-          />
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
+          <View className="flex-row flex-wrap items-center gap-2">
+            <Badge
+              label={task.is_done ? "Completed" : task.is_overdue ? "Overdue" : "Active"}
+              variant={task.is_done ? "ok" : task.is_overdue ? "danger" : "sage"}
+            />
+            <Badge
+              label={task.sync_status === "synced" ? `Rev ${task.revision}` : task.sync_status}
+              variant={task.sync_status === "pending" ? "amber" : "default"}
+            />
+          </View>
+          {dueDay ? (
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname: "/(tabs)/tasks",
+                  params: { view: "calendar", date: dueDay },
+                })
+              }
+              className="flex-row items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-1 active:opacity-80"
+            >
+              <CalendarDays size={12} color={palette.sage} />
+              <Text className="text-[11px] font-semibold text-sage">Open Calendar</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <Button
@@ -222,27 +248,38 @@ export default function TaskDetailScreen() {
             </View>
           </View>
 
-          <View className="gap-1.5">
-            <Text variant="label">Due Date</Text>
-            <View className="flex-row flex-wrap gap-2">
-              <Chip label="None" selected={!dueDate} onPress={() => setDueDate("")} />
-              <Chip
-                label="Today"
-                selected={dueDate === todayIsoDate()}
-                onPress={() => setDueDate(todayIsoDate())}
-              />
-              <Chip
-                label="Tomorrow"
-                selected={dueDate === addDaysIso(1)}
-                onPress={() => setDueDate(addDaysIso(1))}
-              />
+          <View className="gap-2">
+            <View className="flex-row items-center justify-between">
+              <Text variant="label">
+                Due Date{dueDay ? ` · ${formatReadableIsoDay(dueDay)}` : ""}
+              </Text>
+              <Pressable
+                onPress={() => setShowCalendar((v) => !v)}
+                className="flex-row items-center gap-1"
+              >
+                <CalendarDays size={13} color={palette.sage} />
+                <Text className="text-xs font-semibold text-sage">
+                  {showCalendar ? "Hide Calendar" : "Pick Date"}
+                </Text>
+              </Pressable>
             </View>
+
+            {showCalendar ? (
+              <CalendarPicker
+                selectedDate={dueDay}
+                onSelectDate={handleSelectCalendarDate}
+                showQuickChips
+                allowClear
+                compact
+              />
+            ) : null}
+
             <TextInput
               value={dueDate}
               onChangeText={setDueDate}
-              placeholder="YYYY-MM-DD"
+              placeholder="YYYY-MM-DD or YYYY-MM-DDTHH:MM"
               placeholderTextColor={palette.muted}
-              className="mt-1 rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[14px] text-ink"
+              className="rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[14px] text-ink"
             />
           </View>
 

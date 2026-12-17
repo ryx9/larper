@@ -426,6 +426,13 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
             R.id.task_check_3,
             R.id.task_check_4
         )
+        private val CONTENT_IDS = intArrayOf(
+            R.id.task_content_0,
+            R.id.task_content_1,
+            R.id.task_content_2,
+            R.id.task_content_3,
+            R.id.task_content_4
+        )
         private val TITLE_IDS = intArrayOf(
             R.id.task_title_0,
             R.id.task_title_1,
@@ -479,6 +486,11 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
                 views.setTextColor(R.id.widget_badge, colors.accent)
                 views.setInt(R.id.widget_badge_bg, "setColorFilter", colors.accentSoft)
 
+                views.setInt(R.id.widget_calendar_bg, "setColorFilter", colors.accentSoft)
+                views.setTextColor(R.id.widget_calendar_label, colors.accent)
+                views.setInt(R.id.widget_add_bg, "setColorFilter", colors.accent)
+                views.setTextColor(R.id.widget_add_label, colors.onAccent)
+
                 val openTasksIntent = Intent(Intent.ACTION_VIEW, Uri.parse("larper://tasks")).apply {
                     setPackage(context.packageName)
                 }
@@ -488,12 +500,38 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
                     openTasksIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
-                views.setOnClickPendingIntent(R.id.widget_header_row, openTasksPi)
+                views.setOnClickPendingIntent(R.id.widget_title, openTasksPi)
+                views.setOnClickPendingIntent(R.id.widget_badge_container, openTasksPi)
+
+                val openCalendarIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("larper://tasks?view=calendar")
+                ).apply { setPackage(context.packageName) }
+                val openCalendarPi = PendingIntent.getActivity(
+                    context,
+                    902,
+                    openCalendarIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                views.setOnClickPendingIntent(R.id.widget_calendar_btn, openCalendarPi)
+
+                val addTaskIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("larper://capture?mode=task")
+                ).apply { setPackage(context.packageName) }
+                val addTaskPi = PendingIntent.getActivity(
+                    context,
+                    903,
+                    addTaskIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                views.setOnClickPendingIntent(R.id.widget_add_btn, addTaskPi)
 
                 val count = tasks?.length() ?: 0
                 if (count == 0) {
                     views.setViewVisibility(R.id.widget_empty_text, View.VISIBLE)
                     views.setTextColor(R.id.widget_empty_text, colors.secondary)
+                    views.setOnClickPendingIntent(R.id.widget_empty_text, addTaskPi)
                 } else {
                     views.setViewVisibility(R.id.widget_empty_text, View.GONE)
                 }
@@ -528,19 +566,7 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
                             views.setViewVisibility(DUE_IDS[i], View.GONE)
                         }
 
-                        if (tapToToggle && localId.isNotEmpty()) {
-                            val toggleIntent = Intent(context, LarperTasksWidgetProvider::class.java).apply {
-                                action = ACTION_TOGGLE_TASK
-                                putExtra(EXTRA_LOCAL_ID, localId)
-                            }
-                            val togglePi = PendingIntent.getBroadcast(
-                                context,
-                                1000 + i + (appWidgetId * 10),
-                                toggleIntent,
-                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                            )
-                            views.setOnClickPendingIntent(ROW_IDS[i], togglePi)
-                        } else if (localId.isNotEmpty()) {
+                        if (localId.isNotEmpty()) {
                             val taskOpenIntent = Intent(
                                 Intent.ACTION_VIEW,
                                 Uri.parse("larper://task/\${Uri.encode(localId)}")
@@ -551,7 +577,25 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
                                 taskOpenIntent,
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                             )
-                            views.setOnClickPendingIntent(ROW_IDS[i], openPi)
+                            // Tapping the task title / due date always opens the Task Editor & Calendar
+                            views.setOnClickPendingIntent(CONTENT_IDS[i], openPi)
+
+                            if (tapToToggle) {
+                                val toggleIntent = Intent(context, LarperTasksWidgetProvider::class.java).apply {
+                                    action = ACTION_TOGGLE_TASK
+                                    putExtra(EXTRA_LOCAL_ID, localId)
+                                }
+                                val togglePi = PendingIntent.getBroadcast(
+                                    context,
+                                    1000 + i + (appWidgetId * 10),
+                                    toggleIntent,
+                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                                )
+                                views.setOnClickPendingIntent(CHECK_IDS[i], togglePi)
+                            } else {
+                                views.setOnClickPendingIntent(CHECK_IDS[i], openPi)
+                                views.setOnClickPendingIntent(ROW_IDS[i], openPi)
+                            }
                         }
                     } else {
                         views.setViewVisibility(ROW_IDS[i], View.GONE)
@@ -952,33 +996,45 @@ function taskRowLayout(idx) {
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
-                    android:paddingStart="10dp"
+                    android:paddingStart="6dp"
                     android:paddingEnd="10dp"
-                    android:paddingTop="7dp"
-                    android:paddingBottom="7dp">
+                    android:paddingTop="4dp"
+                    android:paddingBottom="4dp">
                     <TextView
                         android:id="@+id/task_check_${idx}"
-                        android:layout_width="20dp"
-                        android:layout_height="wrap_content"
+                        android:layout_width="30dp"
+                        android:layout_height="30dp"
+                        android:gravity="center"
                         android:text="○"
-                        android:textSize="14sp"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
-                    <TextView
-                        android:id="@+id/task_title_${idx}"
+                    <LinearLayout
+                        android:id="@+id/task_content_${idx}"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-                    <TextView
-                        android:id="@+id/task_due_${idx}"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:paddingStart="4dp"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp">
+                        <TextView
+                            android:id="@+id/task_title_${idx}"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/task_due_${idx}"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                 </LinearLayout>
             </FrameLayout>`;
 }
@@ -1022,6 +1078,55 @@ const TASKS_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
                 android:textStyle="bold" />
 
             <FrameLayout
+                android:id="@+id/widget_calendar_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp">
+                <ImageView
+                    android:id="@+id/widget_calendar_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:src="@drawable/larper_pill_box"
+                    android:scaleType="fitXY" />
+                <TextView
+                    android:id="@+id/widget_calendar_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingTop="3dp"
+                    android:paddingBottom="3dp"
+                    android:text="📅"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/widget_add_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp">
+                <ImageView
+                    android:id="@+id/widget_add_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:src="@drawable/larper_pill_box"
+                    android:scaleType="fitXY" />
+                <TextView
+                    android:id="@+id/widget_add_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:paddingTop="2dp"
+                    android:paddingBottom="2dp"
+                    android:text="+"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/widget_badge_container"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content">
                 <ImageView
@@ -1050,7 +1155,7 @@ const TASKS_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
             android:layout_height="wrap_content"
             android:gravity="center"
             android:padding="14dp"
-            android:text="All caught up! Nothing due right now."
+            android:text="All caught up! Tap + to add a task."
             android:textSize="12sp"
             android:visibility="gone" />
 

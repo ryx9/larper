@@ -1,4 +1,4 @@
-import { Calendar, Check, Clock } from "lucide-react-native";
+import { Calendar, Check, Clock, Pencil } from "lucide-react-native";
 import React from "react";
 import { Pressable, View } from "react-native";
 
@@ -56,11 +56,14 @@ export function TaskRow({ task, onToggle, onPress }: TaskRowProps) {
           >
             {task.title}
           </Text>
-          {task.sync_status === "pending" ? (
-            <Badge label="Queued" variant="amber" />
-          ) : task.sync_status === "conflict" ? (
-            <Badge label="Conflict" variant="danger" />
-          ) : null}
+          <View className="flex-row items-center gap-1.5">
+            {task.sync_status === "pending" ? (
+              <Badge label="Queued" variant="amber" />
+            ) : task.sync_status === "conflict" ? (
+              <Badge label="Conflict" variant="danger" />
+            ) : null}
+            <Pencil size={13} color={palette.muted} />
+          </View>
         </View>
 
         <View className="flex-row flex-wrap items-center gap-1.5">

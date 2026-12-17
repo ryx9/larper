@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { CheckSquare, FileText } from "lucide-react-native";
+import { CalendarDays, CheckSquare, FileText } from "lucide-react-native";
 import React, { useEffect, useState } from "react";
 import {
   Alert,
@@ -12,36 +12,26 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { CalendarPicker } from "@/components/CalendarPicker";
 import { ConnectionPill } from "@/components/ConnectionPill";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Chip, Input } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
+import { extractIsoDay, formatReadableIsoDay } from "@/lib/calendar";
 import { todayIsoDate } from "@/lib/markdown";
 import { useApp } from "@/providers/AppProvider";
 import type { NoteType, TaskPriority } from "@/types/api";
 
-function addDaysIso(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return todayIsoDate(d);
-}
-
 export default function CaptureScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ mode?: string }>();
+  const params = useLocalSearchParams<{ mode?: string; dueDate?: string }>();
   const { palette, createNote, createTask } = useApp();
 
   const [kind, setKind] = useState<"note" | "task">(
     params.mode === "task" ? "task" : "note"
   );
-
-  useEffect(() => {
-    if (params.mode === "task" || params.mode === "note") {
-      setKind(params.mode);
-    }
-  }, [params.mode]);
 
   // Note state
   const [noteTitle, setNoteTitle] = useState("");
@@ -51,9 +41,22 @@ export default function CaptureScreen() {
   // Task state
   const [taskTitle, setTaskTitle] = useState("");
   const [taskPriority, setTaskPriority] = useState<TaskPriority | null>("medium");
-  const [taskDueDate, setTaskDueDate] = useState<string>(todayIsoDate());
+  const [taskDueDate, setTaskDueDate] = useState<string>(
+    extractIsoDay(params.dueDate) ?? todayIsoDate()
+  );
+  const [showCalendar, setShowCalendar] = useState(false);
   const [taskTagsText, setTaskTagsText] = useState("");
   const [taskRecurrence, setTaskRecurrence] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (params.mode === "task" || params.mode === "note") {
+      setKind(params.mode);
+    }
+    const paramDue = extractIsoDay(params.dueDate);
+    if (paramDue) {
+      setTaskDueDate(paramDue);
+    }
+  }, [params.mode, params.dueDate]);
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -81,7 +84,7 @@ export default function CaptureScreen() {
         const parsedTags = taskTagsText
           .split(/[\s,]+/)
           .map((t) => t.replace(/^#/, "").trim())
-          .filter(Boolean);
+          .filter((t) => Boolean(t) && t.toLowerCase() !== "none");
         await createTask({
           title: taskTitle.trim(),
           priority: taskPriority,
@@ -103,6 +106,8 @@ export default function CaptureScreen() {
       setSaving(false);
     }
   };
+
+  const dueDay = extractIsoDay(taskDueDate);
 
   return (
     <SafeAreaView className="flex-1 bg-canvas" edges={["top"]}>
@@ -244,36 +249,57 @@ export default function CaptureScreen() {
                 </View>
               </View>
 
-              <View className="gap-1.5">
-                <Text variant="label">Due Date</Text>
-                <View className="flex-row flex-wrap gap-2">
-                  <Chip
-                    label="None"
-                    selected={!taskDueDate}
-                    onPress={() => setTaskDueDate("")}
-                  />
-                  <Chip
-                    label="Today"
-                    selected={taskDueDate === todayIsoDate()}
-                    onPress={() => setTaskDueDate(todayIsoDate())}
-                  />
-                  <Chip
-                    label="Tomorrow"
-                    selected={taskDueDate === addDaysIso(1)}
-                    onPress={() => setTaskDueDate(addDaysIso(1))}
-                  />
-                  <Chip
-                    label="+7 days"
-                    selected={taskDueDate === addDaysIso(7)}
-                    onPress={() => setTaskDueDate(addDaysIso(7))}
-                  />
+              <View className="gap-2">
+                <View className="flex-row items-center justify-between">
+                  <Text variant="label">
+                    Due Date{dueDay ? ` · ${formatReadableIsoDay(dueDay)}` : ""}
+                  </Text>
+                  <Pressable
+                    onPress={() => setShowCalendar((v) => !v)}
+                    className="flex-row items-center gap-1"
+                  >
+                    <CalendarDays size={13} color={palette.sage} />
+                    <Text className="text-xs font-semibold text-sage">
+                      {showCalendar ? "Hide Calendar" : "Calendar"}
+                    </Text>
+                  </Pressable>
                 </View>
+
+                {showCalendar ? (
+                  <CalendarPicker
+                    selectedDate={dueDay}
+                    onSelectDate={(iso) => setTaskDueDate(iso ?? "")}
+                    showQuickChips
+                    allowClear
+                    compact
+                  />
+                ) : (
+                  <View className="flex-row flex-wrap gap-2">
+                    <Chip
+                      label="None"
+                      selected={!taskDueDate}
+                      onPress={() => setTaskDueDate("")}
+                    />
+                    <Chip
+                      label="Today"
+                      selected={dueDay === todayIsoDate()}
+                      onPress={() => setTaskDueDate(todayIsoDate())}
+                    />
+                    <Chip
+                      label="Pick Date"
+                      selected={false}
+                      variant="amber"
+                      onPress={() => setShowCalendar(true)}
+                    />
+                  </View>
+                )}
+
                 <TextInput
                   value={taskDueDate}
                   onChangeText={setTaskDueDate}
                   placeholder="YYYY-MM-DD (optional)"
                   placeholderTextColor={palette.muted}
-                  className="mt-1 rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[14px] text-ink"
+                  className="rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[14px] text-ink"
                 />
               </View>
 
