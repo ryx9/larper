@@ -113,6 +113,19 @@ impl Config {
         which_fn: impl Fn(&str) -> Option<PathBuf>,
         env_lookup: impl Fn(&str) -> Option<String>,
     ) -> Option<String> {
+        if let Some(val) = env_lookup("LARPER_EDITOR") {
+            let trimmed = val.trim();
+            if let Some(bin) = trimmed.split_whitespace().next()
+                && (Path::new(bin).is_absolute() || which_fn(bin).is_some())
+            {
+                return Some(bin.to_string());
+            }
+        }
+        for preferred in ["nvim", "vim"] {
+            if let Some(found) = which_fn(preferred) {
+                return Some(found.to_string_lossy().into_owned());
+            }
+        }
         for candidate_env in ["VISUAL", "EDITOR"] {
             if let Some(val) = env_lookup(candidate_env) {
                 let trimmed = val.trim();
@@ -123,7 +136,7 @@ impl Config {
                 }
             }
         }
-        for fallback in ["nvim", "vim", "vi", "nano"] {
+        for fallback in ["vi", "nano"] {
             if let Some(found) = which_fn(fallback) {
                 return Some(found.to_string_lossy().into_owned());
             }
@@ -325,21 +338,35 @@ MALFORMED_LINE
     }
 
     #[test]
-    fn resolve_editor_prefers_env_then_nvim_fallback() {
+    fn resolve_editor_prefers_nvim_over_generic_editor_env() {
         let dir = TempDir::new().unwrap();
         let cfg = Config::load_from_root(dir.path());
 
-        let from_env = cfg.resolve_editor_with(
+        let prefer_nvim = cfg.resolve_editor_with(
+            |b| match b {
+                "nvim" => Some(PathBuf::from("/usr/bin/nvim")),
+                "hx" => Some(PathBuf::from("/usr/bin/hx")),
+                _ => None,
+            },
+            |k| (k == "EDITOR" || k == "VISUAL").then(|| "hx".into()),
+        );
+        assert_eq!(prefer_nvim.as_deref(), Some("/usr/bin/nvim"));
+
+        let explicit_override = cfg.resolve_editor_with(
+            |b| match b {
+                "nvim" => Some(PathBuf::from("/usr/bin/nvim")),
+                "hx" => Some(PathBuf::from("/usr/bin/hx")),
+                _ => None,
+            },
+            |k| (k == "LARPER_EDITOR").then(|| "hx".into()),
+        );
+        assert_eq!(explicit_override.as_deref(), Some("hx"));
+
+        let fallback_env = cfg.resolve_editor_with(
             |b| (b == "hx").then(|| PathBuf::from("/usr/bin/hx")),
             |k| (k == "EDITOR").then(|| "hx --wait".into()),
         );
-        assert_eq!(from_env.as_deref(), Some("hx"));
-
-        let fallback = cfg.resolve_editor_with(
-            |b| (b == "nvim").then(|| PathBuf::from("/usr/bin/nvim")),
-            |_| None,
-        );
-        assert_eq!(fallback.as_deref(), Some("/usr/bin/nvim"));
+        assert_eq!(fallback_env.as_deref(), Some("hx"));
     }
 
     #[test]
