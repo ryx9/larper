@@ -58,3 +58,5 @@ mobile/*.tsbuildinfo
 !mobile/src/lib/
 !mobile/src/lib/**
 
+# Rust TUI build artifacts
+tui/target/
