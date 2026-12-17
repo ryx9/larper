@@ -29,6 +29,7 @@ export default function NotesScreen() {
     palette,
     isConfigured,
     isSyncing,
+    syncStage,
     lastSyncError,
     triggerSync,
   } = useApp();
@@ -213,7 +214,9 @@ export default function NotesScreen() {
               <FileText size={24} color={palette.muted} />
               <Text variant="h3">No cached notes yet</Text>
               <Text variant="caption" className="text-center">
-                {lastSyncError
+                {isSyncing && syncStage
+                  ? syncStage
+                  : lastSyncError
                   ? `Last sync error: ${lastSyncError}`
                   : isConfigured
                   ? "Tap Sync Now to download notes from your laptop, or run uv run main.py on your laptop."
@@ -222,7 +225,7 @@ export default function NotesScreen() {
               <View className="mt-1 flex-row gap-2">
                 {isConfigured ? (
                   <Button
-                    label={isSyncing ? "Syncing..." : "Sync Now"}
+                    label={isSyncing ? syncStage || "Syncing..." : "Sync Now"}
                     variant="sage"
                     size="sm"
                     loading={isSyncing}

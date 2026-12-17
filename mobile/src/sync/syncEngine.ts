@@ -31,6 +31,8 @@ export function buildRemoteSyncSignature(status: SyncStatusResponse): string {
   ].join("|");
 }
 
+export const DEFAULT_SYNC_TIMEOUT_MS = 120_000;
+
 export interface SyncAllOptions {
   ignoreBackoff?: boolean;
   pullRemote?: boolean;
@@ -60,6 +62,8 @@ export interface SyncEngineDeps {
   repository: LarperRepository;
   getClient: () => LarperApiClient | null;
   isNetworkAvailable?: () => Promise<boolean>;
+  onProgress?: (stage: string) => void;
+  syncTimeoutMs?: number;
   now?: () => number;
   pageSize?: number;
 }
@@ -73,6 +77,14 @@ export class SyncEngine {
 
   private currentNow(): number {
     return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  private reportProgress(stage: string): void {
+    try {
+      this.deps.onProgress?.(stage);
+    } catch {
+      // Ignore UI callback errors
+    }
   }
 
   private normalizeOptions(options?: SyncAllOptions): NormalizedSyncOptions {
@@ -97,6 +109,31 @@ export class SyncEngine {
     const next = this.queuedOptions;
     this.queuedOptions = null;
     return next;
+  }
+
+  private async runSyncWithTimeout(options: NormalizedSyncOptions): Promise<SyncRunSummary> {
+    const timeoutMs = this.deps.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<SyncRunSummary>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          pushed: 0,
+          conflicts: 0,
+          rejected: 0,
+          pulledNotes: 0,
+          pulledTasks: 0,
+          error: "Sync timed out waiting for server response",
+        });
+      }, timeoutMs);
+    });
+
+    try {
+      return await Promise.race([this.runSync(options), timeoutPromise]);
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   async syncAll(options?: SyncAllOptions): Promise<SyncRunSummary> {
@@ -128,7 +165,7 @@ export class SyncEngine {
       );
     }
 
-    const promise = this.runSync(normalized)
+    const promise = this.runSyncWithTimeout(normalized)
       .then((res) => {
         this.lastSummary = res;
         return res;
@@ -144,8 +181,10 @@ export class SyncEngine {
     const all: NoteSummary[] = [];
     const seen = new Set<number>();
     let offset = 0;
+    let pageNum = 1;
 
     while (true) {
+      this.reportProgress(pageNum === 1 ? "Fetching notes..." : `Fetching notes (page ${pageNum})...`);
       const page = await client.listNotes({
         limit: pageSize,
         offset,
@@ -163,6 +202,7 @@ export class SyncEngine {
         break;
       }
       offset += page.length;
+      pageNum += 1;
     }
 
     return all;
@@ -172,8 +212,10 @@ export class SyncEngine {
     const all: TaskItem[] = [];
     const seen = new Set<number>();
     let offset = 0;
+    let pageNum = 1;
 
     while (true) {
+      this.reportProgress(pageNum === 1 ? "Fetching tasks..." : `Fetching tasks (page ${pageNum})...`);
       const page = await client.listTasks({
         status: "all",
         limit: pageSize,
@@ -191,9 +233,18 @@ export class SyncEngine {
         break;
       }
       offset += page.length;
+      pageNum += 1;
     }
 
     return all;
+  }
+
+  private async safeSetSyncMetadata(key: string, value: string): Promise<void> {
+    try {
+      await this.deps.repository.setSyncMetadata(key, value);
+    } catch {
+      // Never allow metadata persistence failures to crash sync settlement
+    }
   }
 
   private async runSync(options: NormalizedSyncOptions): Promise<SyncRunSummary> {
@@ -205,191 +256,200 @@ export class SyncEngine {
       pulledTasks: 0,
     };
 
-    const client = this.deps.getClient();
-    if (!client || !client.isConfigured) {
-      summary.skippedReason = "unconfigured";
-      return summary;
-    }
-
-    if (this.deps.isNetworkAvailable) {
-      const online = await this.deps.isNetworkAvailable();
-      if (!online) {
-        summary.skippedReason = "offline";
-        return summary;
-      }
-    }
-
-    const { ignoreBackoff, pullRemote, forcePull } = options;
-    const pageSize = Math.max(1, this.deps.pageSize ?? DEFAULT_SYNC_PAGE_SIZE);
-    let rejectedError: string | null = null;
-
-    // 1. Push ordered outbox operations
-    const allOps = await this.deps.repository.listOutboxOperations();
-    const activeOps = allOps.filter((op) => op.status !== "conflict");
-
-    if (activeOps.length > 0) {
-      const nowMs = this.currentNow();
-      const head = activeOps[0];
-
-      // Preserve FIFO ordering: if head operation is waiting on backoff and we're in timer mode, wait.
-      if (
-        !ignoreBackoff &&
-        head.status === "retry_wait" &&
-        head.next_retry_at &&
-        Date.parse(head.next_retry_at) > nowMs
-      ) {
-        summary.skippedReason = "backoff";
+    try {
+      const client = this.deps.getClient();
+      if (!client || !client.isConfigured) {
+        summary.skippedReason = "unconfigured";
         return summary;
       }
 
-      const readyOps: OutboxOperation[] = [];
-      for (const op of activeOps) {
+      if (this.deps.isNetworkAvailable) {
+        this.reportProgress("Checking network...");
+        const online = await this.deps.isNetworkAvailable();
+        if (!online) {
+          summary.skippedReason = "offline";
+          return summary;
+        }
+      }
+
+      const { ignoreBackoff, pullRemote, forcePull } = options;
+      const pageSize = Math.max(1, this.deps.pageSize ?? DEFAULT_SYNC_PAGE_SIZE);
+      let rejectedError: string | null = null;
+
+      // 1. Push ordered outbox operations
+      const allOps = await this.deps.repository.listOutboxOperations();
+      const activeOps = allOps.filter((op) => op.status !== "conflict");
+
+      if (activeOps.length > 0) {
+        const nowMs = this.currentNow();
+        const head = activeOps[0];
+
+        // Preserve FIFO ordering: if head operation is waiting on backoff and we're in timer mode, wait.
         if (
           !ignoreBackoff &&
-          op.status === "retry_wait" &&
-          op.next_retry_at &&
-          Date.parse(op.next_retry_at) > nowMs
+          head.status === "retry_wait" &&
+          head.next_retry_at &&
+          Date.parse(head.next_retry_at) > nowMs
         ) {
-          break;
+          summary.skippedReason = "backoff";
+          return summary;
         }
-        readyOps.push(op);
+
+        const readyOps: OutboxOperation[] = [];
+        for (const op of activeOps) {
+          if (
+            !ignoreBackoff &&
+            op.status === "retry_wait" &&
+            op.next_retry_at &&
+            Date.parse(op.next_retry_at) > nowMs
+          ) {
+            break;
+          }
+          readyOps.push(op);
+        }
+
+        if (readyOps.length > 0) {
+          this.reportProgress(`Pushing ${readyOps.length} change${readyOps.length > 1 ? "s" : ""}...`);
+          try {
+            const resolvedOps = await Promise.all(
+              readyOps.map((op) => this.deps.repository.resolvePayloadServerIds(op))
+            );
+            const response = await client.syncOperations(
+              resolvedOps.map((op) => ({
+                operation_id: op.operation_id,
+                operation_type: op.operation_type,
+                payload: op.payload,
+                created_at: op.created_at,
+                base_revision: op.base_revision,
+              }))
+            );
+
+            const opMap = new Map(resolvedOps.map((op) => [op.operation_id, op]));
+            for (const outcome of response.results) {
+              const matched = opMap.get(outcome.operation_id);
+              if (!matched) continue;
+
+              if (outcome.status === "applied") {
+                await this.deps.repository.markOperationApplied(matched, outcome);
+                summary.pushed += 1;
+              } else if (outcome.status === "conflict") {
+                await this.deps.repository.markOperationConflict(matched, outcome);
+                summary.conflicts += 1;
+              } else {
+                const rejectionMsg = outcome.error ?? "Operation rejected";
+                await this.deps.repository.markOperationRejected(
+                  matched,
+                  rejectionMsg
+                );
+                summary.rejected += 1;
+                rejectedError = rejectionMsg;
+              }
+            }
+          } catch (err) {
+            const isRetryable =
+              err instanceof NetworkError ||
+              (err instanceof ApiError && err.status >= 500);
+            const errMessage = err instanceof Error ? err.message : "Sync failed";
+
+            if (isRetryable) {
+              for (const op of readyOps) {
+                const nextRetryCount = op.retry_count + 1;
+                const delayMs = computeBackoffMs(nextRetryCount);
+                const nextRetryIso = new Date(this.currentNow() + delayMs).toISOString();
+                await this.deps.repository.markOperationRetry(
+                  op.operation_id,
+                  nextRetryCount,
+                  nextRetryIso,
+                  errMessage
+                );
+              }
+            }
+            await this.safeSetSyncMetadata("last_sync_error", errMessage);
+            summary.error = errMessage;
+            return summary;
+          }
+        }
       }
 
-      if (readyOps.length > 0) {
+      // 2. Pull authoritative notes & tasks from laptop (with delta check when not forced)
+      if (pullRemote) {
         try {
-          const resolvedOps = await Promise.all(
-            readyOps.map((op) => this.deps.repository.resolvePayloadServerIds(op))
-          );
-          const response = await client.syncOperations(
-            resolvedOps.map((op) => ({
-              operation_id: op.operation_id,
-              operation_type: op.operation_type,
-              payload: op.payload,
-              created_at: op.created_at,
-              base_revision: op.base_revision,
-            }))
-          );
+          let nextSignature: string | null = null;
+          try {
+            this.reportProgress("Checking laptop status...");
+            const remoteStatus = await client.getSyncStatus();
+            nextSignature = buildRemoteSyncSignature(remoteStatus);
 
-          const opMap = new Map(resolvedOps.map((op) => [op.operation_id, op]));
-          for (const outcome of response.results) {
-            const matched = opMap.get(outcome.operation_id);
-            if (!matched) continue;
+            if (!forcePull && summary.pushed === 0 && summary.conflicts === 0) {
+              const [prevSignature, localCounts] = await Promise.all([
+                this.deps.repository.getSyncMetadata("remote_sync_signature"),
+                this.deps.repository.countCachedEntities(),
+              ]);
+              const expectedTaskCount =
+                remoteStatus.active_task_count + remoteStatus.completed_task_count;
+              const localCachePopulated =
+                (remoteStatus.note_count === 0 || localCounts.notes > 0) &&
+                (expectedTaskCount === 0 || localCounts.tasks > 0);
 
-            if (outcome.status === "applied") {
-              await this.deps.repository.markOperationApplied(matched, outcome);
-              summary.pushed += 1;
-            } else if (outcome.status === "conflict") {
-              await this.deps.repository.markOperationConflict(matched, outcome);
-              summary.conflicts += 1;
+              if (prevSignature && prevSignature === nextSignature && localCachePopulated) {
+                summary.skippedPullUpToDate = true;
+                const syncedAt = new Date(this.currentNow()).toISOString();
+                await this.safeSetSyncMetadata("last_sync_at", syncedAt);
+                await this.safeSetSyncMetadata(
+                  "last_sync_error",
+                  rejectedError ?? ""
+                );
+                if (rejectedError) {
+                  summary.rejectionError = rejectedError;
+                }
+                summary.syncedAt = syncedAt;
+                return summary;
+              }
+            }
+          } catch (statusErr) {
+            if (statusErr instanceof ApiError && statusErr.status === 404) {
+              nextSignature = null;
             } else {
-              const rejectionMsg = outcome.error ?? "Operation rejected";
-              await this.deps.repository.markOperationRejected(
-                matched,
-                rejectionMsg
-              );
-              summary.rejected += 1;
-              rejectedError = rejectionMsg;
+              throw statusErr;
             }
           }
-        } catch (err) {
-          const isRetryable =
-            err instanceof NetworkError ||
-            (err instanceof ApiError && err.status >= 500);
-          const errMessage = err instanceof Error ? err.message : "Sync failed";
 
-          if (isRetryable) {
-            for (const op of readyOps) {
-              const nextRetryCount = op.retry_count + 1;
-              const delayMs = computeBackoffMs(nextRetryCount);
-              const nextRetryIso = new Date(this.currentNow() + delayMs).toISOString();
-              await this.deps.repository.markOperationRetry(
-                op.operation_id,
-                nextRetryCount,
-                nextRetryIso,
-                errMessage
-              );
-            }
+          const notes = await this.fetchAllNotes(client, pageSize);
+          const tasks = await this.fetchAllTasks(client, pageSize);
+
+          this.reportProgress("Saving offline cache...");
+          await this.deps.repository.upsertNotesFromServer(notes, true);
+          await this.deps.repository.upsertTasksFromServer(tasks, true);
+          if (nextSignature) {
+            await this.safeSetSyncMetadata("remote_sync_signature", nextSignature);
           }
-          await this.deps.repository.setSyncMetadata("last_sync_error", errMessage);
+
+          summary.pulledNotes = notes.length;
+          summary.pulledTasks = tasks.length;
+        } catch (err) {
+          const errMessage = err instanceof Error ? err.message : "Failed to refresh cache";
+          await this.safeSetSyncMetadata("last_sync_error", errMessage);
           summary.error = errMessage;
           return summary;
         }
       }
-    }
 
-    // 2. Pull authoritative notes & tasks from laptop (with delta check when not forced)
-    if (pullRemote) {
-      try {
-        let nextSignature: string | null = null;
-        try {
-          const remoteStatus = await client.getSyncStatus();
-          nextSignature = buildRemoteSyncSignature(remoteStatus);
-
-          if (!forcePull && summary.pushed === 0 && summary.conflicts === 0) {
-            const [prevSignature, localCounts] = await Promise.all([
-              this.deps.repository.getSyncMetadata("remote_sync_signature"),
-              this.deps.repository.countCachedEntities(),
-            ]);
-            const expectedTaskCount =
-              remoteStatus.active_task_count + remoteStatus.completed_task_count;
-            const localCachePopulated =
-              (remoteStatus.note_count === 0 || localCounts.notes > 0) &&
-              (expectedTaskCount === 0 || localCounts.tasks > 0);
-
-            if (prevSignature && prevSignature === nextSignature && localCachePopulated) {
-              summary.skippedPullUpToDate = true;
-              const syncedAt = new Date(this.currentNow()).toISOString();
-              await this.deps.repository.setSyncMetadata("last_sync_at", syncedAt);
-              await this.deps.repository.setSyncMetadata(
-                "last_sync_error",
-                rejectedError ?? ""
-              );
-              if (rejectedError) {
-                summary.rejectionError = rejectedError;
-              }
-              summary.syncedAt = syncedAt;
-              return summary;
-            }
-          }
-        } catch (statusErr) {
-          if (statusErr instanceof ApiError && statusErr.status === 404) {
-            nextSignature = null;
-          } else {
-            throw statusErr;
-          }
-        }
-
-        const [notes, tasks] = await Promise.all([
-          this.fetchAllNotes(client, pageSize),
-          this.fetchAllTasks(client, pageSize),
-        ]);
-
-        await this.deps.repository.upsertNotesFromServer(notes, true);
-        await this.deps.repository.upsertTasksFromServer(tasks, true);
-        if (nextSignature) {
-          await this.deps.repository.setSyncMetadata("remote_sync_signature", nextSignature);
-        }
-
-        summary.pulledNotes = notes.length;
-        summary.pulledTasks = tasks.length;
-      } catch (err) {
-        const errMessage = err instanceof Error ? err.message : "Failed to refresh cache";
-        await this.deps.repository.setSyncMetadata("last_sync_error", errMessage);
-        summary.error = errMessage;
-        return summary;
+      const syncedAt = new Date(this.currentNow()).toISOString();
+      await this.safeSetSyncMetadata("last_sync_at", syncedAt);
+      await this.safeSetSyncMetadata(
+        "last_sync_error",
+        rejectedError ?? ""
+      );
+      if (rejectedError) {
+        summary.rejectionError = rejectedError;
       }
+      summary.syncedAt = syncedAt;
+      return summary;
+    } catch (err) {
+      const errMessage = err instanceof Error ? err.message : "Unexpected sync failure";
+      await this.safeSetSyncMetadata("last_sync_error", errMessage);
+      summary.error = errMessage;
+      return summary;
     }
-
-    const syncedAt = new Date(this.currentNow()).toISOString();
-    await this.deps.repository.setSyncMetadata("last_sync_at", syncedAt);
-    await this.deps.repository.setSyncMetadata(
-      "last_sync_error",
-      rejectedError ?? ""
-    );
-    if (rejectedError) {
-      summary.rejectionError = rejectedError;
-    }
-    summary.syncedAt = syncedAt;
-    return summary;
   }
 }

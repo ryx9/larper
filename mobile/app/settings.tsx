@@ -42,6 +42,7 @@ export default function SettingsScreen() {
     settings,
     isServerReachable,
     isSyncing,
+    syncStage,
     lastSyncAt,
     lastSyncError,
     pendingCount,
@@ -579,6 +580,11 @@ export default function SettingsScreen() {
             Auto-sync checks laptop changes every 15s while open and runs in Android
             background (~15m) over Tailscale.
           </Text>
+          {isSyncing && syncStage ? (
+            <Text variant="caption" className="text-sage">
+              Status: {syncStage}
+            </Text>
+          ) : null}
           {lastSyncError ? (
             <Text variant="caption" className="text-danger">
               Last error: {lastSyncError}
@@ -587,7 +593,7 @@ export default function SettingsScreen() {
         </View>
 
         <Button
-          label={isSyncing ? "Syncing..." : "Sync Now"}
+          label={isSyncing ? syncStage || "Syncing..." : "Sync Now"}
           variant="sage"
           size="md"
           loading={isSyncing}

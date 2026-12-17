@@ -606,3 +606,79 @@ def test_due_time_is_not_dropped(task_line, expected_due):
         assert tasks[0]["due_date"].endswith("09:30")
     else:
         assert tasks[0]["due_date"] == expected_due
+
+
+def test_task_payload_handles_none_and_empty_tags():
+    from src.ingestion.todoist import _labels
+
+    assert _labels(None) == []
+    assert _labels("") == []
+    assert _labels("  ") == []
+    assert _labels('["work", "#urgent"]') == ["work", "urgent"]
+
+    payload = TodoistClient._task_payload({
+        "title": "No tags task",
+        "priority": None,
+        "tags": None,
+        "due_date": None,
+    })
+    assert payload["labels"] == []
+
+
+@pytest.mark.asyncio
+async def test_todoist_400_marks_failing_task_error_and_syncs_remaining_tasks(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    monkeypatch.setattr(settings, "TODOIST_ENABLED", True)
+    monkeypatch.setattr(settings, "TODOIST_API_KEY", "test-token")
+    await init_db()
+
+    async with get_connection() as conn:
+        await conn.execute("""
+            INSERT INTO tasks (raw_text, title, is_done, due_date, todolist_id, sync_status)
+            VALUES ('- [ ] Bad date @due 2026-14-10 <!-- todoist:bad-1 -->', 'Bad date', 0, '2026-14-10', 'bad-1', 'local')
+        """)
+        await conn.execute("""
+            INSERT INTO tasks (raw_text, title, is_done, due_date, todolist_id, sync_status)
+            VALUES ('- [ ] Good date @due 2026-12-11 <!-- todoist:good-1 -->', 'Good date', 0, '2026-12-11', 'good-1', 'local')
+        """)
+        await conn.commit()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/projects"):
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "GET" and request.url.path.endswith("/tasks"):
+            return httpx.Response(200, json={"results": [
+                {"id": "bad-1", "content": "Bad date", "checked": False},
+                {"id": "good-1", "content": "Good date", "checked": False},
+            ], "next_cursor": None})
+        if request.method == "GET":
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "POST" and request.url.path.endswith("/bad-1"):
+            return httpx.Response(400, json={"error": "Invalid due date"})
+        if request.method == "POST" and request.url.path.endswith("/good-1"):
+            return httpx.Response(200, json={"id": "good-1"})
+        return httpx.Response(404)
+
+    client = TodoistClient("test-token", transport=httpx.MockTransport(handler))
+    try:
+        await sync_once(client)
+    finally:
+        await client.close()
+
+    async with get_connection() as conn:
+        cursor = await conn.execute(
+            "SELECT title, sync_status FROM tasks ORDER BY id"
+        )
+        rows = await cursor.fetchall()
+        cursor = await conn.execute(
+            "SELECT status, error_msg FROM sync_log WHERE event_type='todoist_sync' ORDER BY id"
+        )
+        logs = await cursor.fetchall()
+
+    assert rows[0]["title"] == "Bad date"
+    assert rows[0]["sync_status"] == "error"
+    assert rows[1]["title"] == "Good date"
+    assert rows[1]["sync_status"] == "synced"
+    assert any(log_row["status"] == "error" and "400" in (log_row["error_msg"] or "") for log_row in logs)
+    assert any(log_row["status"] == "synced" for log_row in logs)

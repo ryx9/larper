@@ -72,40 +72,66 @@ async def _sync_todoist(client: TodoistClient) -> None:
                     f"Todoist project {project_name!r} was not found; task remains queued"
                 )
             task_data["todoist_project_id"] = project_id
-        if task["is_deleted"]:
-            if remote_id:
-                await client.delete_task(str(remote_id))
-        elif remote_id:
-            remote_before = remote_by_id.get(str(remote_id), {})
-            remote_done = bool(
-                remote_before.get("checked", remote_before.get("is_completed", False))
-            )
-            if remote_before and remote_done and not task["is_done"]:
-                await client.set_completed(str(remote_id), False)
-            try:
-                await client.update_task(
-                    str(remote_id),
-                    task_data,
-                    current_project_id=remote_before.get("project_id"),
+        try:
+            if task["is_deleted"]:
+                if remote_id:
+                    await client.delete_task(str(remote_id))
+            elif remote_id:
+                remote_before = remote_by_id.get(str(remote_id), {})
+                remote_done = bool(
+                    remote_before.get("checked", remote_before.get("is_completed", False))
                 )
-                if remote_before and not remote_done and task["is_done"]:
-                    await client.set_completed(str(remote_id), True)
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != 404:
-                    raise
+                if remote_before and remote_done and not task["is_done"]:
+                    await client.set_completed(str(remote_id), False)
+                try:
+                    await client.update_task(
+                        str(remote_id),
+                        task_data,
+                        current_project_id=remote_before.get("project_id"),
+                    )
+                    if remote_before and not remote_done and task["is_done"]:
+                        await client.set_completed(str(remote_id), True)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 404:
+                        raise
+                    created = await client.create_task(
+                        task_data, _create_request_id(task["id"])
+                    )
+                    remote_id = str(created["id"])
+                    if task["is_done"]:
+                        await client.set_completed(remote_id, True)
+            else:
                 created = await client.create_task(
                     task_data, _create_request_id(task["id"])
                 )
                 remote_id = str(created["id"])
                 if task["is_done"]:
                     await client.set_completed(remote_id, True)
-        else:
-            created = await client.create_task(
-                task_data, _create_request_id(task["id"])
-            )
-            remote_id = str(created["id"])
-            if task["is_done"]:
-                await client.set_completed(remote_id, True)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if 400 <= status < 500 and status != 429:
+                body_preview = exc.response.text[:300]
+                err_msg = f"Todoist rejected task {task['id']} ({task['title']!r}) with HTTP {status}: {body_preview}"
+                log.error(err_msg)
+                async with get_connection() as conn:
+                    await conn.execute(
+                        "UPDATE tasks SET sync_status='error' WHERE id=?",
+                        (task["id"],),
+                    )
+                    await conn.commit()
+                await log_sync_event(
+                    event_type="todoist_sync",
+                    entity_type="task",
+                    entity_id=task["id"],
+                    file_path=task["file_path"] or "",
+                    status="error",
+                    error_msg=err_msg,
+                )
+                if remote_id:
+                    known_remote_ids.add(str(remote_id))
+                    remote_by_id.pop(str(remote_id), None)
+                continue
+            raise
 
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         updated_raw_text = task["raw_text"]

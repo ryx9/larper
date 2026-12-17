@@ -76,11 +76,22 @@ export class LarperApiClient {
       throw new NetworkError("Server URL is not configured");
     }
 
+    const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
     const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(),
-      options?.timeoutMs ?? this.timeoutMs
-    );
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        try {
+          controller.abort();
+        } catch {
+          // Ignore abort errors on non-standard fetch shims
+        }
+        reject(new NetworkError("Request timed out reaching laptop over Tailscale"));
+      }, timeoutMs);
+    });
 
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -93,27 +104,37 @@ export class LarperApiClient {
     }
 
     let response: Response;
+    let text: string;
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method: options?.method ?? "GET",
-        headers,
-        body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
-        signal: controller.signal,
-      });
+      response = await Promise.race([
+        this.fetchImpl(`${this.baseUrl}${path}`, {
+          method: options?.method ?? "GET",
+          headers,
+          body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+          signal: controller.signal,
+        }),
+        timeoutPromise,
+      ]);
+      text = await Promise.race([response.text(), timeoutPromise]);
     } catch (err) {
-      const msg =
-        err instanceof Error && err.name === "AbortError"
-          ? "Request timed out reaching laptop over Tailscale"
-          : err instanceof Error
-          ? err.message
-          : "Network request failed";
+      if (err instanceof NetworkError) {
+        throw err;
+      }
+      const isAbort =
+        timedOut || (err instanceof Error && err.name === "AbortError");
+      const msg = isAbort
+        ? "Request timed out reaching laptop over Tailscale"
+        : err instanceof Error
+        ? err.message
+        : "Network request failed";
       throw new NetworkError(msg);
     } finally {
-      clearTimeout(timeout);
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
     }
 
     let parsed: unknown = null;
-    const text = await response.text();
     if (text) {
       try {
         parsed = JSON.parse(text);

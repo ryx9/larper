@@ -58,6 +58,7 @@ interface AppContextValue {
   isNetworkConnected: boolean;
   isServerReachable: boolean;
   isSyncing: boolean;
+  syncStage: string | null;
   lastSyncAt: string | null;
   lastSyncError: string | null;
   pendingCount: number;
@@ -159,6 +160,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isNetworkConnected, setIsNetworkConnected] = useState(true);
   const [isServerReachable, setIsServerReachable] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStage, setSyncStage] = useState<string | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [outbox, setOutbox] = useState<OutboxOperation[]>([]);
@@ -173,6 +175,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const [systemDynamicPalette, setSystemDynamicPalette] =
     useState<SystemDynamicPalette | null>(null);
+
+  const suppressAutoSyncOnceRef = useRef(false);
 
   const client = useMemo(() => {
     if (!settings.serverUrl) return null;
@@ -216,9 +220,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return new SyncEngine({
       repository,
       getClient: () => clientRef.current,
+      onProgress: (stage) => {
+        setSyncStage(stage);
+      },
       isNetworkAvailable: async () => {
         try {
-          const st = await Network.getNetworkStateAsync();
+          const st = await Promise.race([
+            Network.getNetworkStateAsync(),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000)),
+          ]);
+          if (!st) return true;
           // Over Tailscale VPN on Android, isInternetReachable can report false
           // even while private ts.net hosts are directly reachable.
           const connected = st.isConnected !== false;
@@ -247,6 +258,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const isSilent = Boolean(options?.silent);
       if (!isSilent) {
         setIsSyncing(true);
+        setSyncStage("Starting sync...");
       }
       try {
         const res = await engine.syncAll({
@@ -276,9 +288,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           await refreshSyncStatusOnly();
         }
         return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Sync failed";
+        setIsServerReachable(false);
+        setLastSyncError(msg);
+        return {
+          pushed: 0,
+          conflicts: 0,
+          rejected: 0,
+          pulledNotes: 0,
+          pulledTasks: 0,
+          error: msg,
+        };
       } finally {
         if (!isSilent) {
           setIsSyncing(false);
+          setSyncStage(null);
         }
       }
     },
@@ -373,6 +398,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Trigger initial sync once ready & configured
   useEffect(() => {
     if (ready && settings.serverUrl && syncEngine) {
+      if (suppressAutoSyncOnceRef.current) {
+        suppressAutoSyncOnceRef.current = false;
+        return;
+      }
       void triggerSync({ ignoreBackoff: true, pullRemote: true, forcePull: true });
     }
   }, [ready, settings.serverUrl, syncEngine, triggerSync]);
@@ -509,6 +538,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const updateConnectionSettings = useCallback(
     async (next: ConnectionSettings) => {
       const saved = await saveConnectionSettings(next);
+      if (saved.serverUrl && saved.serverUrl !== settings.serverUrl) {
+        suppressAutoSyncOnceRef.current = true;
+      }
       setSettings(saved);
       if (saved.serverUrl) {
         clientRef.current = new LarperApiClient({
@@ -544,7 +576,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setIsServerReachable(false);
       return { ok: false, message: "Enter your laptop's Tailscale Serve HTTPS URL." };
     },
-    [testServerConnection, triggerSync]
+    [settings.serverUrl, testServerConnection, triggerSync]
   );
 
   const applyPairingPayload = useCallback(
@@ -729,6 +761,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isNetworkConnected,
     isServerReachable,
     isSyncing,
+    syncStage,
     lastSyncAt,
     lastSyncError,
     pendingCount,

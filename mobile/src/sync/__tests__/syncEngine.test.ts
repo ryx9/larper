@@ -793,4 +793,146 @@ describe("LarperRepository + SyncEngine", () => {
     expect((await repo.getNoteById(10))?.title).toBe("Valid Laptop Note");
     db.close();
   });
+
+  it("rejects with NetworkError when response.text() hangs past timeoutMs", async () => {
+    let aborted = false;
+    const hangingFetch: typeof fetch = async (_input, init) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted = true;
+      });
+      return {
+        ok: true,
+        status: 200,
+        text: () => new Promise<string>(() => {}),
+      } as unknown as Response;
+    };
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      timeoutMs: 40,
+      fetchImpl: hangingFetch,
+    });
+
+    await expect(client.getSyncStatus()).rejects.toThrow(
+      /timed out reaching laptop over Tailscale/i
+    );
+    expect(aborted).toBe(true);
+  });
+
+  it("recovers from a hung sync via syncTimeoutMs without wedging inFlight", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    const now = new Date().toISOString();
+    server.notes.set(1, {
+      id: 1,
+      file_path: "pages/recovered.md",
+      title: "Recovered Note",
+      note_type: "page",
+      tags: [],
+      excerpt: "Recovered",
+      raw_content: "Recovered",
+      backlinks: [],
+      created_at: now,
+      updated_at: now,
+      revision: 1,
+    });
+
+    let hangRequests = true;
+    const baseFetch = server.makeFetch();
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      timeoutMs: 5_000,
+      fetchImpl: (input, init) => {
+        if (hangRequests) {
+          return new Promise<Response>(() => {});
+        }
+        return baseFetch(input, init);
+      },
+    });
+
+    const engine = new SyncEngine({
+      repository: repo,
+      getClient: () => client,
+      syncTimeoutMs: 50,
+    });
+
+    const timedOut = await engine.syncAll({ ignoreBackoff: true, pullRemote: true, forcePull: true });
+    expect(timedOut.error).toMatch(/timed out/i);
+
+    hangRequests = false;
+    const recovered = await engine.syncAll({ ignoreBackoff: true, pullRemote: true, forcePull: true });
+    expect(recovered.error).toBeUndefined();
+    expect(recovered.pulledNotes).toBe(1);
+    expect((await repo.getNoteById(1))?.title).toBe("Recovered Note");
+    db.close();
+  });
+
+  it("pulls a 48-note / 59-task dataset cleanly and emits progress stages", async () => {
+    const db = new NodeSqliteAdapter();
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    const now = new Date().toISOString();
+
+    for (let i = 1; i <= 48; i += 1) {
+      server.notes.set(i, {
+        id: i,
+        file_path: `journals/note-${i}.md`,
+        title: `Note ${i}`,
+        note_type: "journal",
+        tags: ["daily"],
+        excerpt: `Excerpt ${i}`,
+        raw_content: `# Note ${i}\nBody ${i}`,
+        backlinks: [],
+        created_at: now,
+        updated_at: now,
+        revision: 1,
+      });
+    }
+    for (let i = 1; i <= 59; i += 1) {
+      server.tasks.set(i, {
+        id: i,
+        note_id: ((i - 1) % 48) + 1,
+        file_path: `journals/note-${((i - 1) % 48) + 1}.md`,
+        note_title: `Note ${((i - 1) % 48) + 1}`,
+        title: `Task ${i}`,
+        raw_text: `- [ ] Task ${i}`,
+        is_done: i % 5 === 0,
+        is_overdue: false,
+        due_date: null,
+        due_label: null,
+        priority: null,
+        tags: [],
+        recurrence: null,
+        start_date: null,
+        sync_status: "synced",
+        revision: 1,
+        updated_at: now,
+      });
+    }
+
+    const stages: string[] = [];
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: server.makeFetch(),
+    });
+    const engine = new SyncEngine({
+      repository: repo,
+      getClient: () => client,
+      pageSize: 25,
+      onProgress: (stage) => stages.push(stage),
+    });
+
+    const summary = await engine.syncAll({ ignoreBackoff: true, pullRemote: true, forcePull: true });
+    expect(summary.error).toBeUndefined();
+    expect(summary.pulledNotes).toBe(48);
+    expect(summary.pulledTasks).toBe(59);
+    expect((await repo.listNotes())).toHaveLength(48);
+    expect((await repo.listTasks({ status: "all" }))).toHaveLength(59);
+    expect(stages).toContain("Checking laptop status...");
+    expect(stages).toContain("Fetching notes...");
+    expect(stages).toContain("Fetching tasks...");
+    expect(stages).toContain("Saving offline cache...");
+    db.close();
+  });
 });

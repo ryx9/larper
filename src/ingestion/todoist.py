@@ -157,16 +157,21 @@ def _todoist_priority(value: object) -> int:
 
 
 def _labels(value: object) -> list[str]:
+    if value is None:
+        return []
     if isinstance(value, list):
         return [str(label).lstrip("#") for label in value if str(label).strip()]
+    raw = str(value).strip()
+    if not raw:
+        return []
     try:
-        decoded = json.loads(str(value))
+        decoded = json.loads(raw)
         if isinstance(decoded, list):
             return [str(label).lstrip("#") for label in decoded if str(label).strip()]
     except (TypeError, ValueError):
         pass
     return [
         label.strip().lstrip("#")
-        for label in str(value).replace(",", " ").split()
+        for label in raw.replace(",", " ").split()
         if label.strip()
     ]

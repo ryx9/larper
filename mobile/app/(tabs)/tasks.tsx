@@ -29,6 +29,7 @@ export default function TasksScreen() {
     palette,
     isConfigured,
     isSyncing,
+    syncStage,
     lastSyncError,
     triggerSync,
     toggleTaskComplete,
@@ -221,7 +222,9 @@ export default function TasksScreen() {
                 <CheckCircle2 size={24} color={palette.sage} />
                 <Text variant="h3">No cached tasks yet</Text>
                 <Text variant="caption" className="text-center">
-                  {lastSyncError
+                  {isSyncing && syncStage
+                    ? syncStage
+                    : lastSyncError
                     ? `Last sync error: ${lastSyncError}`
                     : isConfigured
                     ? "Tap Sync Now to download tasks from your laptop."
@@ -229,7 +232,7 @@ export default function TasksScreen() {
                 </Text>
                 {isConfigured ? (
                   <Button
-                    label={isSyncing ? "Syncing..." : "Sync Now"}
+                    label={isSyncing ? syncStage || "Syncing..." : "Sync Now"}
                     variant="sage"
                     size="sm"
                     loading={isSyncing}

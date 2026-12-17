@@ -92,8 +92,9 @@ async def _start_api_server(host: str, port: int) -> None:
         api_app,
         host=host,
         port=port,
-        log_level="warning",
-        access_log=False,
+        log_level="info",
+        access_log=True,
+        log_config=None,
     )
     server = uvicorn.Server(config)
     server.install_signal_handlers = lambda: None
