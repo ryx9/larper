@@ -1,4 +1,7 @@
+pub mod calendar;
 pub mod config;
+pub mod fuzzy;
+pub mod markdown;
 pub mod theme;
 
 pub fn crate_version() -> &'static str {
