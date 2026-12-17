@@ -1,18 +1,22 @@
+import re
 from datetime import datetime, timezone
 
 from src.ingestion.db.connection import get_connection
 
 
 def _normalized_raw_text(value: str | None) -> str:
-    text = (value or "").strip()
-    text = text.removeprefix("- ").removeprefix("* ").strip()
-    text = text.removesuffix("\r").strip()
+    text = (value or "").strip().removesuffix("\r").strip()
+    text = re.sub(r"^(?:[-*]\s+)?\[\s\]\s*", "TODO: ", text)
+    text = re.sub(r"^(?:[-*]\s+)?\[[xX]\]\s*", "DONE: ", text)
+    text = re.sub(r"^(?:[-*]\s+)?todo\s*:\s*", "TODO: ", text, flags=re.IGNORECASE)
+    text = re.sub(r"^(?:[-*]\s+)?done\s*:\s*", "DONE: ", text, flags=re.IGNORECASE)
     return text
 
 
 async def insert_tasks(note_id: int, tasks: list) -> None:
     """Insert/update local tasks for a note."""
     now = datetime.now(timezone.utc).isoformat()
+    any_sync_change = False
     async with get_connection() as conn:
         # Null out block_id on ALL existing tasks for this note first —
         # blocks were just re-inserted with new rowids, so any surviving
@@ -63,6 +67,8 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     linked_row['todoist_project_name'] != task.get('todoist_project_name'),
                 ))
                 linked_changed = linked_needs_sync or bool(linked_row['is_deleted'])
+                if linked_changed:
+                    any_sync_change = True
                 linked_sync_status = (
                     'local' if linked_needs_sync else linked_row['sync_status']
                 )
@@ -109,6 +115,8 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     or old['recurrence'] != task.get('recurrence')
                     or old['start_date'] != task.get('start_date')
                 )
+                if needs_sync:
+                    any_sync_change = True
                 sync_status = 'local' if needs_sync else (old['sync_status'] or 'local')
                 existing_rev = int(old['revision'] or 1) if 'revision' in old.keys() else 1
                 next_rev = existing_rev + 1 if changed else existing_rev
@@ -144,6 +152,7 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     task.get('todoist_project_name'), now,
                 ))
                 inserted_count += 1
+                any_sync_change = True
 
         # Mark tasks not in new list as deleted
         deleted_count = 0
@@ -156,11 +165,13 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     WHERE id=?
                 """, (now, row['id']))
                 deleted_count += 1
+                any_sync_change = True
 
         await conn.commit()
         print(f"--> [DB] Tasks for note {note_id}: "
               f"inserted={inserted_count}, updated={updated_count}, deleted={deleted_count}")
-        # Deferred import to avoid circular dependency:
-        # db/__init__ → tasks → sync_worker → db/__init__
-        from src.ingestion.sync_worker import trigger_sync
-        trigger_sync()
+        if any_sync_change:
+            # Deferred import to avoid circular dependency:
+            # db/__init__ → tasks → sync_worker → db/__init__
+            from src.ingestion.sync_worker import trigger_sync
+            trigger_sync()

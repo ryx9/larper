@@ -60,13 +60,17 @@ export default function DashboardScreen() {
     if (!ready || !repository) return;
     let active = true;
     void (async () => {
-      const [allTasks, continueNotes] = await Promise.all([
-        repository.listTasks({ status: "all" }),
-        repository.getContinueReadingNotes(4),
-      ]);
-      if (!active) return;
-      setTasks(allTasks);
-      setRecentNotes(continueNotes);
+      try {
+        const [allTasks, continueNotes] = await Promise.all([
+          repository.listTasks({ status: "all" }),
+          repository.getContinueReadingNotes(4),
+        ]);
+        if (!active) return;
+        setTasks(allTasks);
+        setRecentNotes(continueNotes);
+      } catch (err) {
+        console.error("Failed to load dashboard data:", err);
+      }
     })();
     return () => {
       active = false;

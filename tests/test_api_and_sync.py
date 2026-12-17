@@ -507,4 +507,64 @@ def test_main_embedded_api_skips_cleanly_when_port_busy():
         sock.close()
 
 
+def test_upsert_note_skips_revision_bump_on_identical_content(api_client, tmp_path):
+    import asyncio
+    from src.ingestion.db.connection import get_connection
+    from src.ingestion.db.notes import upsert_note
+
+    target = tmp_path / "pages" / "Stable-Note.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    body = "# Stable Note\n\nSame body\n"
+    target.write_text(body, encoding="utf-8")
+
+    async def run():
+        note_id_1 = await upsert_note(str(target), "Stable Note", "page", body, "created")
+        note_id_2 = await upsert_note(str(target), "Stable Note", "page", body, "modified")
+        assert note_id_1 == note_id_2
+        async with get_connection() as conn:
+            cursor = await conn.execute("SELECT revision FROM notes WHERE id = ?", (note_id_1,))
+            row = await cursor.fetchone()
+        return row["revision"]
+
+    assert asyncio.run(run()) == 1
+
+
+def test_completing_parsed_task_keeps_raw_text_in_sync_for_subsequent_delete(api_client, tmp_path):
+    """Toggling a task parsed from disk (without leading '- ') must keep raw_text updated so re-parsing does not bump revision."""
+    import asyncio
+    from src.ingestion.db.tasks import insert_tasks
+    from src.ingestion.parser.core import parse_markdown
+    from src.services import tasks_service
+
+    target = tmp_path / "pages" / "Toggle-Race.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    body = "# Toggle Race\n\n- [ ] Check status sync\n"
+    target.write_text(body, encoding="utf-8")
+
+    async def run():
+        note = await notes_service.parse_and_persist_note(
+            target, body, event_type="created", schedule_embeddings=False
+        )
+        assert note is not None
+        tasks = await tasks_service.list_tasks(status="all")
+        task_id = tasks[0]["id"]
+        updated = await tasks_service.update_task(task_id, is_done=True, base_revision=1)
+        assert updated["revision"] == 2
+        assert updated["raw_text"].startswith("[x]")
+
+        # Simulate Watchdog re-parsing the updated markdown file right after toggle
+        disk_text = target.read_text(encoding="utf-8")
+        _, _, parsed_tasks, _, _ = parse_markdown(target, disk_text)
+        for pt in parsed_tasks:
+            pt["block_id"] = None
+        await insert_tasks(note["id"], parsed_tasks)
+
+        after = await tasks_service.get_task(task_id)
+        assert after is not None
+        return after["revision"]
+
+    assert asyncio.run(run()) == 2
+
+
+
 

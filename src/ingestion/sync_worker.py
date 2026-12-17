@@ -271,16 +271,18 @@ def _update_note_task(
             if checkbox:
                 prefix = checkbox.group(1)
                 new_checkbox = "[x]" if new_raw_text.startswith("- [x]") else "[ ]"
-                lines[index] = f"{prefix}{new_checkbox} {new_raw_text[6:]}{newline}"
+                updated_line = f"{prefix}{new_checkbox} {new_raw_text[6:]}{newline}"
             elif re.match(r"^(\s*(?:[-*]\s+)?)(todo|done)\s*:", content, re.IGNORECASE):
                 prefix_match = re.match(
                     r"^(\s*(?:[-*]\s+)?)(todo|done)\s*:", content, re.IGNORECASE
                 )
                 status = "DONE" if new_raw_text.startswith("- [x]") else "TODO"
-                lines[index] = f"{prefix_match.group(1)}{status}: {new_raw_text[6:]}{newline}"
+                updated_line = f"{prefix_match.group(1)}{status}: {new_raw_text[6:]}{newline}"
             else:
-                lines[index] = f"{new_raw_text}{newline}"
-            path.write_text("".join(lines), encoding="utf-8")
+                updated_line = f"{new_raw_text}{newline}"
+            if updated_line != line:
+                lines[index] = updated_line
+                path.write_text("".join(lines), encoding="utf-8")
     except OSError:
         log.exception("Could not update Markdown task in %s", path)
 

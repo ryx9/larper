@@ -45,13 +45,17 @@ export default function NotesScreen() {
     if (!ready || !repository) return;
     let active = true;
     void (async () => {
-      const [list, allTags] = await Promise.all([
-        repository.listNotes({ limit: 5000 }),
-        repository.listAllTags(),
-      ]);
-      if (!active) return;
-      setNotes(list);
-      setTags(allTags);
+      try {
+        const [list, allTags] = await Promise.all([
+          repository.listNotes({ limit: 5000 }),
+          repository.listAllTags(),
+        ]);
+        if (!active) return;
+        setNotes(list);
+        setTags(allTags);
+      } catch (err) {
+        console.error("Failed to load local notes:", err);
+      }
     })();
     return () => {
       active = false;

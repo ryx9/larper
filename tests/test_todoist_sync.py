@@ -682,3 +682,70 @@ async def test_todoist_400_marks_failing_task_error_and_syncs_remaining_tasks(tm
     assert rows[1]["sync_status"] == "synced"
     assert any(log_row["status"] == "error" and "400" in (log_row["error_msg"] or "") for log_row in logs)
     assert any(log_row["status"] == "synced" for log_row in logs)
+
+
+def test_update_note_task_skips_write_when_unchanged(tmp_path, monkeypatch):
+    note_path = tmp_path / "journal.md"
+    content = 'TODO: Read paper @due 2026-12-10 proj:"Uni" <!-- todoist:task-9 -->\n'
+    note_path.write_text(content, encoding="utf-8")
+
+    writes = []
+    original_write = Path.write_text
+
+    def spy_write(self, data, *args, **kwargs):
+        if self == note_path:
+            writes.append(data)
+        return original_write(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", spy_write)
+
+    _update_note_task(
+        str(note_path),
+        '- [ ] Read paper @due 2026-12-10 proj:"Uni" <!-- todoist:task-9 -->',
+        "Read paper",
+        '- [ ] Read paper @due 2026-12-10 proj:"Uni" <!-- todoist:task-9 -->',
+    )
+
+    assert writes == []
+    assert note_path.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.asyncio
+async def test_insert_tasks_does_not_requeue_todo_prefix_synced_task(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    await init_db()
+
+    note_path = tmp_path / "journal.md"
+    markdown = 'TODO: Read paper @due 2026-12-10 proj:"Uni" <!-- todoist:linked-todo-1 -->\n'
+    note_path.write_text(markdown, encoding="utf-8")
+    note_id = await upsert_note(str(note_path), "journal", "journal", markdown, "created")
+
+    _, _, parsed, _, _ = parse_markdown(note_path, markdown)
+    parsed[0]["block_id"] = None
+
+    async with get_connection() as conn:
+        await conn.execute(
+            """
+            INSERT INTO tasks
+                (note_id, raw_text, title, is_done, due_date, todoist_project_name,
+                 todolist_id, sync_status)
+            VALUES (?, ?, 'Read paper', 0, '2026-12-10', 'Uni', 'linked-todo-1', 'synced')
+            """,
+            (note_id, '- [ ] Read paper @due 2026-12-10 proj:"Uni" <!-- todoist:linked-todo-1 -->'),
+        )
+        await conn.commit()
+
+    calls = []
+    monkeypatch.setattr("src.ingestion.sync_worker.trigger_sync", lambda: calls.append(True))
+
+    await insert_tasks(note_id, parsed)
+
+    async with get_connection() as conn:
+        cursor = await conn.execute(
+            "SELECT sync_status FROM tasks WHERE todolist_id='linked-todo-1'"
+        )
+        row = await cursor.fetchone()
+
+    assert row["sync_status"] == "synced"
+    assert calls == []

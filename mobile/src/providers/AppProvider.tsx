@@ -150,12 +150,18 @@ const queryClient = new QueryClient({
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const { setColorScheme } = useColorScheme();
+  const setColorSchemeRef = useRef(setColorScheme);
+  setColorSchemeRef.current = setColorScheme;
+
   const [ready, setReady] = useState(false);
   const [repository, setRepository] = useState<LarperRepository | null>(null);
   const [settings, setSettings] = useState<ConnectionSettings>({
     serverUrl: "",
     apiToken: "",
   });
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
   const [themeMode, setThemeModeState] = useState<ThemeMode>("dark");
   const [isNetworkConnected, setIsNetworkConnected] = useState(true);
   const [isServerReachable, setIsServerReachable] = useState(false);
@@ -177,6 +183,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     useState<SystemDynamicPalette | null>(null);
 
   const suppressAutoSyncOnceRef = useRef(false);
+  const didInitRef = useRef(false);
+  const lastNetworkConnectedRef = useRef<boolean | null>(null);
+  const lastAppStateRef = useRef(AppState.currentState);
 
   const client = useMemo(() => {
     if (!settings.serverUrl) return null;
@@ -184,7 +193,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       baseUrl: settings.serverUrl,
       apiToken: settings.apiToken,
     });
-  }, [settings]);
+  }, [settings.serverUrl, settings.apiToken]);
 
   const clientRef = useRef<LarperApiClient | null>(client);
   clientRef.current = client;
@@ -336,7 +345,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return pal;
   }, []);
 
-  // Initialize SQLite, SecureStore settings, Widget configs, and Theme
+  // Initialize SQLite, SecureStore settings, Widget configs, and Theme once on mount
   useEffect(() => {
     let mounted = true;
     void (async () => {
@@ -353,7 +362,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setRepository(repo);
         setSettings(loadedSettings);
         setThemeModeState(loadedTheme);
-        setColorScheme(loadedTheme);
+        setColorSchemeRef.current(loadedTheme);
         setSystemDynamicPalette(sysPal);
 
         const [ops, confs, meta, loadedWidgetConfigs] = await Promise.all([
@@ -371,24 +380,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         await processNativeWidgetToggles();
         void registerBackgroundSyncAsync();
+      } catch (err) {
+        console.error("Failed to initialize AppProvider:", err);
       } finally {
-        if (mounted) setReady(true);
+        if (mounted) {
+          didInitRef.current = true;
+          setReady(true);
+        }
       }
     })();
     return () => {
       mounted = false;
     };
-  }, [setColorScheme, processNativeWidgetToggles]);
+    // Intentionally run once on mount; setColorScheme is accessed via ref because
+    // NativeWind returns a new function identity on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Keep Android home screen widgets in sync with SQLite & customizations
   useEffect(() => {
     if (!ready || !repository) return;
     let active = true;
     void (async () => {
-      const snap = await buildWidgetSnapshot(repository, widgetConfigs, themeMode);
-      if (!active) return;
-      setWidgetSnapshot(snap);
-      await pushWidgetSnapshotToAndroid(snap);
+      try {
+        const snap = await buildWidgetSnapshot(repository, widgetConfigs, themeMode);
+        if (!active) return;
+        setWidgetSnapshot(snap);
+        await pushWidgetSnapshotToAndroid(snap);
+      } catch (err) {
+        console.error("Failed to update widget snapshot:", err);
+      }
     })();
     return () => {
       active = false;
@@ -409,8 +430,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Listen to AppState foregrounding
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
+      const prevState = lastAppStateRef.current;
+      lastAppStateRef.current = nextState;
       setAppStateStatus(nextState);
-      if (nextState === "active") {
+      if (nextState === "active" && prevState !== "active") {
         void refreshSystemDynamicPalette();
         void processNativeWidgetToggles();
         if (clientRef.current) {
@@ -426,12 +449,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [triggerSync, processNativeWidgetToggles, refreshSystemDynamicPalette]);
 
-  // Listen to Expo Network connectivity changes
+  // Listen to Expo Network connectivity transitions (ignore redundant VPN capability events)
   useEffect(() => {
     const sub = Network.addNetworkStateListener((state) => {
       const online = state.isConnected !== false;
+      const wasOnline = lastNetworkConnectedRef.current;
+      lastNetworkConnectedRef.current = online;
       setIsNetworkConnected(online);
-      if (online && clientRef.current) {
+      if (online && wasOnline === false && clientRef.current) {
         void triggerSync({
           ignoreBackoff: true,
           pullRemote: true,
@@ -476,14 +501,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(timer);
   }, [ready, settings.serverUrl, outbox, triggerSync]);
 
-  const setThemeMode = useCallback(
-    async (mode: ThemeMode) => {
-      setThemeModeState(mode);
-      setColorScheme(mode);
-      await saveThemePreference(mode);
-    },
-    [setColorScheme]
-  );
+  const setThemeMode = useCallback(async (mode: ThemeMode) => {
+    setThemeModeState(mode);
+    setColorSchemeRef.current(mode);
+    await saveThemePreference(mode);
+  }, []);
 
   const updateWidgetConfigs = useCallback(
     async (
@@ -503,42 +525,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const testServerConnection = useCallback(
-    async (override?: ConnectionSettings) => {
-      const target = override ?? settings;
-      if (!target.serverUrl.trim()) {
-        return { ok: false, message: "Enter your laptop's Tailscale Serve HTTPS URL." };
+  const testServerConnection = useCallback(async (override?: ConnectionSettings) => {
+    const target = override ?? settingsRef.current;
+    if (!target.serverUrl.trim()) {
+      return { ok: false, message: "Enter your laptop's Tailscale Serve HTTPS URL." };
+    }
+    const probeClient = new LarperApiClient({
+      baseUrl: target.serverUrl,
+      apiToken: target.apiToken,
+    });
+    try {
+      const health = await probeClient.health();
+      if (health.auth_required) {
+        // Verify token on authenticated endpoint
+        await probeClient.getSyncStatus();
       }
-      const probeClient = new LarperApiClient({
-        baseUrl: target.serverUrl,
-        apiToken: target.apiToken,
-      });
-      try {
-        const health = await probeClient.health();
-        if (health.auth_required) {
-          // Verify token on authenticated endpoint
-          await probeClient.getSyncStatus();
-        }
-        setIsServerReachable(true);
-        return {
-          ok: true,
-          message: `Connected (${health.note_count} notes, ${health.active_task_count} active tasks)`,
-        };
-      } catch (err) {
-        setIsServerReachable(false);
-        return {
-          ok: false,
-          message: err instanceof Error ? err.message : "Could not reach server",
-        };
-      }
-    },
-    [settings]
-  );
+      setIsServerReachable(true);
+      return {
+        ok: true,
+        message: `Connected (${health.note_count} notes, ${health.active_task_count} active tasks)`,
+      };
+    } catch (err) {
+      setIsServerReachable(false);
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : "Could not reach server",
+      };
+    }
+  }, []);
 
   const updateConnectionSettings = useCallback(
     async (next: ConnectionSettings) => {
+      const prevUrl = settingsRef.current.serverUrl;
       const saved = await saveConnectionSettings(next);
-      if (saved.serverUrl && saved.serverUrl !== settings.serverUrl) {
+      if (saved.serverUrl && saved.serverUrl !== prevUrl) {
         suppressAutoSyncOnceRef.current = true;
       }
       setSettings(saved);
@@ -576,7 +596,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setIsServerReachable(false);
       return { ok: false, message: "Enter your laptop's Tailscale Serve HTTPS URL." };
     },
-    [settings.serverUrl, testServerConnection, triggerSync]
+    [testServerConnection, triggerSync]
   );
 
   const applyPairingPayload = useCallback(
@@ -591,7 +611,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       const nextSettings: ConnectionSettings = {
         serverUrl: parsed.serverUrl,
-        apiToken: parsed.apiToken || settings.apiToken,
+        apiToken: parsed.apiToken || settingsRef.current.apiToken,
       };
       const result = await updateConnectionSettings(nextSettings);
       const label = parsed.hostName ? ` (${parsed.hostName})` : "";
@@ -612,7 +632,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         message: `Saved pairing credentials for ${parsed.serverUrl}: ${result.message}`,
       };
     },
-    [settings.apiToken, updateConnectionSettings]
+    [updateConnectionSettings]
   );
 
   const createNote = useCallback(
@@ -752,46 +772,86 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [outbox]
   );
 
-  const value: AppContextValue = {
-    ready,
-    repository,
-    client,
-    settings,
-    isConfigured: Boolean(settings.serverUrl),
-    isNetworkConnected,
-    isServerReachable,
-    isSyncing,
-    syncStage,
-    lastSyncAt,
-    lastSyncError,
-    pendingCount,
-    outbox,
-    conflicts,
-    themeMode,
-    palette: PALETTES[themeMode],
-    dataVersion,
-    widgetConfigs,
-    widgetSnapshot,
-    systemDynamicPalette,
-    setThemeMode,
-    updateWidgetConfigs,
-    refreshSystemDynamicPalette,
-    applyPairingPayload,
-    updateConnectionSettings,
-    testServerConnection,
-    triggerSync,
-    refreshLocalState,
-    createNote,
-    updateNote,
-    deleteNote,
-    markNoteOpened,
-    createTask,
-    updateTask,
-    toggleTaskComplete,
-    deleteTask,
-    resolveConflictKeepMine,
-    resolveConflictUseServer,
-  };
+  const value = useMemo<AppContextValue>(
+    () => ({
+      ready,
+      repository,
+      client,
+      settings,
+      isConfigured: Boolean(settings.serverUrl),
+      isNetworkConnected,
+      isServerReachable,
+      isSyncing,
+      syncStage,
+      lastSyncAt,
+      lastSyncError,
+      pendingCount,
+      outbox,
+      conflicts,
+      themeMode,
+      palette: PALETTES[themeMode],
+      dataVersion,
+      widgetConfigs,
+      widgetSnapshot,
+      systemDynamicPalette,
+      setThemeMode,
+      updateWidgetConfigs,
+      refreshSystemDynamicPalette,
+      applyPairingPayload,
+      updateConnectionSettings,
+      testServerConnection,
+      triggerSync,
+      refreshLocalState,
+      createNote,
+      updateNote,
+      deleteNote,
+      markNoteOpened,
+      createTask,
+      updateTask,
+      toggleTaskComplete,
+      deleteTask,
+      resolveConflictKeepMine,
+      resolveConflictUseServer,
+    }),
+    [
+      ready,
+      repository,
+      client,
+      settings,
+      isNetworkConnected,
+      isServerReachable,
+      isSyncing,
+      syncStage,
+      lastSyncAt,
+      lastSyncError,
+      pendingCount,
+      outbox,
+      conflicts,
+      themeMode,
+      dataVersion,
+      widgetConfigs,
+      widgetSnapshot,
+      systemDynamicPalette,
+      setThemeMode,
+      updateWidgetConfigs,
+      refreshSystemDynamicPalette,
+      applyPairingPayload,
+      updateConnectionSettings,
+      testServerConnection,
+      triggerSync,
+      refreshLocalState,
+      createNote,
+      updateNote,
+      deleteNote,
+      markNoteOpened,
+      createTask,
+      updateTask,
+      toggleTaskComplete,
+      deleteTask,
+      resolveConflictKeepMine,
+      resolveConflictUseServer,
+    ]
+  );
 
   return (
     <QueryClientProvider client={queryClient}>

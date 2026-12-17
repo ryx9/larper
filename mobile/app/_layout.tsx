@@ -4,7 +4,7 @@ import "@/sync/backgroundSync";
 import * as Linking from "expo-linking";
 import { Stack, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { Alert } from "react-native";
 
 import { AppProvider, useApp } from "@/providers/AppProvider";
@@ -12,6 +12,7 @@ import { AppProvider, useApp } from "@/providers/AppProvider";
 function RootNavigator() {
   const router = useRouter();
   const { ready, themeMode, palette, applyPairingPayload } = useApp();
+  const initialUrlHandledRef = useRef(false);
 
   useEffect(() => {
     if (!ready) return;
@@ -66,7 +67,10 @@ function RootNavigator() {
       }
     };
 
-    void Linking.getInitialURL().then(handleDeepLink);
+    if (!initialUrlHandledRef.current) {
+      initialUrlHandledRef.current = true;
+      void Linking.getInitialURL().then(handleDeepLink);
+    }
     const sub = Linking.addEventListener("url", (event) => handleDeepLink(event.url));
     return () => sub.remove();
   }, [ready, applyPairingPayload, router]);

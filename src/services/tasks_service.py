@@ -538,10 +538,16 @@ async def update_task(
                 raw_text=current["raw_text"],
                 todolist_id=row["todolist_id"],
             )
-            if new_raw_text.lstrip().startswith("- ["):
+            if re.match(r"^\s*(?:[-*]\s+)?\[[ xX]\]", new_raw_text):
                 new_raw_text = re.sub(
-                    r"^(\s*[-*]\s+)\[[ xX]\]",
+                    r"^(\s*(?:[-*]\s+)?)\[[ xX]\]",
                     rf"\1[{'x' if new_done else ' '}]",
+                    new_raw_text,
+                    count=1,
+                )
+            elif TASK_PREFIX_RE.match(new_raw_text):
+                new_raw_text = TASK_PREFIX_RE.sub(
+                    lambda m: f"{m.group(1)}{'done' if new_done else 'todo'}: {m.group(3)}",
                     new_raw_text,
                     count=1,
                 )

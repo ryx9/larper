@@ -46,8 +46,12 @@ export default function TasksScreen() {
     if (!ready || !repository) return;
     let active = true;
     void (async () => {
-      const list = await repository.listTasks({ status: "all" });
-      if (active) setAllTasks(list);
+      try {
+        const list = await repository.listTasks({ status: "all" });
+        if (active) setAllTasks(list);
+      } catch (err) {
+        console.error("Failed to load local tasks:", err);
+      }
     })();
     return () => {
       active = false;

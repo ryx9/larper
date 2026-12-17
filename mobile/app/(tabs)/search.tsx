@@ -69,13 +69,17 @@ export default function SearchScreen() {
     if (!ready || !repository) return;
     let active = true;
     void (async () => {
-      const [tags, recent] = await Promise.all([
-        repository.listAllTags(),
-        repository.getRecentSearches(),
-      ]);
-      if (!active) return;
-      setAvailableTags(tags);
-      setRecentSearches(recent);
+      try {
+        const [tags, recent] = await Promise.all([
+          repository.listAllTags(),
+          repository.getRecentSearches(),
+        ]);
+        if (!active) return;
+        setAvailableTags(tags);
+        setRecentSearches(recent);
+      } catch (err) {
+        console.error("Failed to load search metadata:", err);
+      }
     })();
     return () => {
       active = false;
@@ -109,26 +113,30 @@ export default function SearchScreen() {
     }
     let active = true;
     void (async () => {
-      const res = await repository.searchLocal({
-        query: debouncedQuery,
-        tag: tagFilter.trim() || null,
-        scope,
-        limit: 25,
-      });
-      if (!active) return;
-      setLocalNotes(
-        res.notes.map(({ note, score, snippet }) => ({
-          id: note.server_id ?? note.local_id,
-          note_id: note.server_id,
-          title: note.title,
-          file_path: note.file_path,
-          excerpt: snippet || note.excerpt,
-          content: note.raw_content,
-          score,
-          tags: note.tags,
-        }))
-      );
-      setLocalTasks(res.tasks);
+      try {
+        const res = await repository.searchLocal({
+          query: debouncedQuery,
+          tag: tagFilter.trim() || null,
+          scope,
+          limit: 25,
+        });
+        if (!active) return;
+        setLocalNotes(
+          res.notes.map(({ note, score, snippet }) => ({
+            id: note.server_id ?? note.local_id,
+            note_id: note.server_id,
+            title: note.title,
+            file_path: note.file_path,
+            excerpt: snippet || note.excerpt,
+            content: note.raw_content,
+            score,
+            tags: note.tags,
+          }))
+        );
+        setLocalTasks(res.tasks);
+      } catch (err) {
+        console.error("Failed to run local search:", err);
+      }
     })();
     return () => {
       active = false;

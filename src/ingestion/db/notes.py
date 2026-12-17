@@ -15,9 +15,18 @@ async def upsert_note(
     try:
         async with get_connection() as conn:
             check = await conn.execute(
-                "SELECT id FROM notes WHERE file_path=?", (abs_path,)
+                "SELECT id, title, note_type, raw_content, deleted_at FROM notes WHERE file_path=?",
+                (abs_path,),
             )
-            existed = await check.fetchone() is not None
+            existing = await check.fetchone()
+            existed = existing is not None
+            changed = (
+                existing is None
+                or existing["deleted_at"] is not None
+                or existing["title"] != title
+                or existing["note_type"] != note_type
+                or existing["raw_content"] != raw_content
+            )
 
             await conn.execute(
                 """
@@ -30,6 +39,10 @@ async def upsert_note(
                     updated_at = excluded.updated_at,
                     deleted_at = NULL,
                     revision = COALESCE(notes.revision, 1) + 1
+                WHERE notes.deleted_at IS NOT NULL
+                   OR notes.title != excluded.title
+                   OR notes.note_type != excluded.note_type
+                   OR notes.raw_content != excluded.raw_content
                 """,
                 (abs_path, title, note_type, raw_content, now, now),
             )
@@ -39,16 +52,18 @@ async def upsert_note(
             row = await id_cursor.fetchone()
             if row is not None:
                 note_id = int(row["id"])
-                verb = "Updated" if existed else "Created"
-                print(f"--> [DB] {verb} note: {title} (ID: {note_id})")
+                if changed:
+                    verb = "Updated" if existed else "Created"
+                    print(f"--> [DB] {verb} note: {title} (ID: {note_id})")
 
             await conn.commit()
-        try:
-            from src.ingestion.sync_worker import trigger_sync
+        if changed:
+            try:
+                from src.ingestion.sync_worker import trigger_sync
 
-            trigger_sync()
-        except Exception:
-            pass
+                trigger_sync()
+            except Exception:
+                pass
     except Exception as e:
         print(f"[ERROR] upsert_note failed for {file_path}: {e}")
         note_id = -1

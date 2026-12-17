@@ -66,8 +66,12 @@ export default function WidgetsStudioScreen() {
     if (!ready || !repository) return;
     let active = true;
     void (async () => {
-      const list = await repository.listNotes({ limit: 50 });
-      if (active) setNotes(list);
+      try {
+        const list = await repository.listNotes({ limit: 50 });
+        if (active) setNotes(list);
+      } catch (err) {
+        console.error("Failed to load notes for widget studio:", err);
+      }
     })();
     return () => {
       active = false;
