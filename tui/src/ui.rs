@@ -252,21 +252,28 @@ fn render_tasks_pane(
     let focused = state.focus == FocusPane::Tasks && state.mode == InputMode::Normal;
     let tasks = state.filtered_tasks(today);
 
+    let compact_tabs = area.width < 44;
     let filter_spans = [
-        TaskFilter::Active,
-        TaskFilter::Today,
-        TaskFilter::Overdue,
-        TaskFilter::Done,
+        (
+            TaskFilter::Active,
+            if compact_tabs { "Act" } else { "Active" },
+        ),
+        (TaskFilter::Today, "Today"),
+        (
+            TaskFilter::Overdue,
+            if compact_tabs { "Late" } else { "Overdue" },
+        ),
+        (TaskFilter::Done, "Done"),
     ]
     .into_iter()
-    .flat_map(|f| {
+    .flat_map(|(f, lbl)| {
         let active = f == state.task_filter;
         let style = if active {
             theme.tab_active(focused)
         } else {
             theme.tab_inactive()
         };
-        [Span::raw(" "), Span::styled(f.label(), style)]
+        [Span::raw(" "), Span::styled(lbl, style)]
     });
 
     let mut title_spans = vec![
@@ -319,7 +326,7 @@ fn render_tasks_pane(
                 DueUrgency::Done => theme.done(),
                 _ => theme.muted(),
             };
-            let rec_len = usize::from(t.recurrence.is_some()) * 2;
+            let rec_len = usize::from(t.recurrence.is_some()) * 4;
             let right_len = if badge.is_empty() {
                 rec_len
             } else {
@@ -350,7 +357,7 @@ fn render_tasks_pane(
                 spans.push(Span::raw(" ".repeat(pad)));
             }
             if t.recurrence.is_some() {
-                spans.push(Span::styled("↻ ", theme.muted()));
+                spans.push(Span::styled("(r) ", theme.muted()));
             }
             if !badge.is_empty() {
                 spans.push(Span::styled(badge, badge_style));
@@ -973,16 +980,19 @@ fn render_search_modal(frame: &mut Frame, state: &AppState, theme: &Theme, area:
     let items: Vec<ListItem> = hits
         .iter()
         .map(|h| {
-            let max_title = (split[1].width as usize / 2).max(12);
+            let total_w = split[1].width as usize;
+            let max_title = (total_w / 3).max(12);
             let t = truncate_chars(&h.title, max_title);
-            let path = truncate_chars(&h.file_path, 32);
+            let path = truncate_chars(&h.file_path, 28);
+            let used = 1 + t.chars().count() + 2 + path.chars().count();
+            let rem = total_w.saturating_sub(used + 2);
             let mut spans = vec![
                 Span::styled(format!(" {t}"), theme.text()),
                 Span::styled(format!("  {path}"), theme.muted()),
             ];
-            if !h.snippet.is_empty() && split[1].width >= 60 {
+            if !h.snippet.is_empty() && rem >= 8 {
                 spans.push(Span::styled(
-                    format!("  {}", truncate_chars(&h.snippet, 30)),
+                    format!("  {}", truncate_chars(&h.snippet, rem)),
                     theme.dim(),
                 ));
             }
