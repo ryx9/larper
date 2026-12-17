@@ -159,8 +159,64 @@ async def async_main(*, with_api: bool | None = None) -> None:
                 logger.error("Error shutting down task %s: %s", task.get_name(), exc)
 
 
+def find_rust_tui_binary(project_root: Path | None = None) -> Path | None:
+    """Locate the compiled Rust TUI binary (release preferred, then debug)."""
+    root = project_root or Path(__file__).resolve().parent
+    candidates = [
+        root / "tui" / "target" / "release" / "larper-tui",
+        root / "tui" / "target" / "debug" / "larper-tui",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def should_use_textual(argv: list[str]) -> bool:
+    return "--textual" in argv or "--legacy-textual" in argv
+
+
+def filter_rust_cli_args(argv: list[str]) -> list[str]:
+    return [a for a in argv if a not in {"--textual", "--legacy-textual"}]
+
+
+def _ensure_rust_tui_binary(project_root: Path) -> Path | None:
+    existing = find_rust_tui_binary(project_root)
+    if existing is not None:
+        return existing
+    import shutil
+    import subprocess
+
+    cargo = shutil.which("cargo")
+    manifest = project_root / "tui" / "Cargo.toml"
+    if not cargo or not manifest.is_file():
+        return None
+    res = subprocess.run(
+        [cargo, "build", "--release", "--manifest-path", str(manifest)],
+        cwd=str(project_root),
+        check=False,
+    )
+    if res.returncode == 0:
+        return find_rust_tui_binary(project_root)
+    return None
+
+
 def main() -> None:
     args = sys.argv[1:]
+    if not should_use_textual(args):
+        import subprocess
+
+        root = Path(__file__).resolve().parent
+        binary = _ensure_rust_tui_binary(root)
+        if binary is not None:
+            proc = subprocess.run(
+                [str(binary), *filter_rust_cli_args(args)],
+                cwd=str(root),
+                check=False,
+            )
+            raise SystemExit(proc.returncode)
+        logger.warning("Rust TUI binary unavailable; falling back to Textual TUI.")
+
     if "--no-api" in args:
         with_api: bool | None = False
     elif "--with-api" in args:
