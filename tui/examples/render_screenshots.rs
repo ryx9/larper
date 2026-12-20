@@ -218,7 +218,7 @@ fn base_state(today: NaiveDate) -> AppState {
         api_port: 8765,
         api_enabled: true,
         todoist_enabled: true,
-        llm_label: "claude".into(),
+        llm_label: "gemini".into(),
         has_llm_key: true,
         mouse_capture: true,
     };
@@ -294,7 +294,13 @@ fn style_css(style: Style) -> String {
     css
 }
 
-fn buffer_to_html(buf: &Buffer, title: &str) -> String {
+#[derive(Clone, Copy)]
+struct DemoHud<'a> {
+    chapter: &'a str,
+    keys: &'a str,
+}
+
+fn buffer_to_html(buf: &Buffer, title: &str, hud: Option<DemoHud<'_>>) -> String {
     let mut rows_html = String::new();
     for y in 0..buf.area.height {
         let mut x = 0;
@@ -314,6 +320,33 @@ fn buffer_to_html(buf: &Buffer, title: &str) -> String {
         rows_html.push('\n');
     }
 
+    let titlebar_html = if let Some(h) = hud {
+        let key_badge = if h.keys.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<span class=\"key-label\">KEY</span><span class=\"key-pill\">{}</span>",
+                escape_html(h.keys)
+            )
+        };
+        format!(
+            r#"<div class="titlebar">
+  <div class="tb-left">
+    <span class="dot red"></span><span class="dot yel"></span><span class="dot grn"></span>
+    <span class="win-title">larper-tui</span>
+    <span class="win-sub">~/vault</span>
+  </div>
+  <div class="tb-right">
+    <span class="chapter-pill">{chapter}</span>
+    {key_badge}
+  </div>
+</div>"#,
+            chapter = escape_html(h.chapter),
+        )
+    } else {
+        String::new()
+    };
+
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -324,13 +357,79 @@ fn buffer_to_html(buf: &Buffer, title: &str) -> String {
   html, body {{
     margin: 0;
     padding: 0;
-    background: #1a1b26;
+    background: #13141c;
     display: inline-block;
+  }}
+  .window {{
+    background: #1a1b26;
+    border: 1px solid #292e42;
+    border-radius: 10px;
+    overflow: hidden;
+    display: inline-block;
+  }}
+  .titlebar {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 32px;
+    padding: 0 14px;
+    background: #16161e;
+    border-bottom: 1px solid #292e42;
+    font-family: "CaskaydiaMono Nerd Font", "CaskaydiaCove Nerd Font Mono", monospace;
+    font-size: 12px;
+    color: #a9b1d6;
+    white-space: nowrap;
+  }}
+  .tb-left, .tb-right {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }}
+  .dot {{
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    display: inline-block;
+  }}
+  .dot.red {{ background: #f7768e; }}
+  .dot.yel {{ background: #e0af68; }}
+  .dot.grn {{ background: #9ece6a; }}
+  .win-title {{
+    margin-left: 6px;
+    color: #c0caf5;
+    font-weight: 700;
+  }}
+  .win-sub {{
+    color: #565f89;
+  }}
+  .chapter-pill {{
+    background: #24283b;
+    color: #7aa2f7;
+    border: 1px solid #3b4261;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-weight: 700;
+    font-size: 11px;
+  }}
+  .key-label {{
+    color: #565f89;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+  }}
+  .key-pill {{
+    background: #292e42;
+    color: #73daca;
+    border: 1px solid #414868;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-weight: 700;
+    font-size: 11px;
+    min-width: 24px;
+    text-align: center;
   }}
   .frame {{
     background: #1a1b26;
-    padding: 12px 14px;
-    border-radius: 8px;
+    padding: 10px 14px 12px 14px;
   }}
   pre {{
     margin: 0;
@@ -343,20 +442,26 @@ fn buffer_to_html(buf: &Buffer, title: &str) -> String {
 </style>
 </head>
 <body>
-<div class="frame"><pre>{rows_html}</pre></div>
+<div class="window">{titlebar_html}<div class="frame"><pre>{rows_html}</pre></div></div>
 </body>
 </html>
 "#
     )
 }
 
-fn render_scene(out_dir: &Path, name: &str, state: &AppState, today: NaiveDate) {
+fn render_scene(
+    out_dir: &Path,
+    name: &str,
+    state: &AppState,
+    today: NaiveDate,
+    hud: Option<DemoHud<'_>>,
+) {
     let backend = TestBackend::new(120, 34);
     let mut term = Terminal::new(backend).unwrap();
     let theme = Theme::default();
     term.draw(|f| render_with_today(f, state, &theme, today))
         .unwrap();
-    let html = buffer_to_html(term.backend().buffer(), name);
+    let html = buffer_to_html(term.backend().buffer(), name, hud);
     fs::write(out_dir.join(format!("{name}.html")), html).unwrap();
 }
 
@@ -426,92 +531,88 @@ fn render_demo_frames(out_dir: &Path, today: NaiveDate) {
 
     let mut manifest = String::new();
     let mut idx = 0usize;
-    let mut snap = |st: &AppState, secs: f32| {
+    let mut snap = |st: &AppState, secs: f32, chapter: &str, keys: &str| {
         idx += 1;
         let name = format!("frame_{idx:03}");
-        render_scene(out_dir, &name, st, today);
+        render_scene(out_dir, &name, st, today, Some(DemoHud { chapter, keys }));
         manifest.push_str(&format!("file '{name}.png'\nduration {secs:.2}\n"));
     };
 
-    // 1. Notes & Markdown Preview
-    snap(&state, 1.1);
-    send_keys(&mut state, &[key(KeyCode::Char('j'))], today); // Architecture
-    snap(&state, 0.9);
-    send_keys(&mut state, &[key(KeyCode::Char('j'))], today); // Android Companion
-    snap(&state, 0.9);
-    send_keys(&mut state, &[key(KeyCode::Char(']'))], today); // Pages scope
-    snap(&state, 0.6);
+    // 1. Notes & Live Filtering (`f` + Down navigation)
+    let c1 = "1/6 · Notes & Live Filter";
+    snap(&state, 0.90, c1, "1  Notes");
+    send_keys(&mut state, &[key(KeyCode::Char('j'))], today);
+    snap(&state, 0.65, c1, "j");
+    send_keys(&mut state, &[key(KeyCode::Char('f'))], today);
+    snap(&state, 0.35, c1, "f  Filter");
+    for ch in ['r', 'a', 'g'] {
+        send_keys(&mut state, &[key(KeyCode::Char(ch))], today);
+        snap(&state, 0.16, c1, &format!("type '{ch}'"));
+    }
+    send_keys(&mut state, &[key(KeyCode::Down)], today);
+    snap(&state, 0.65, c1, "↓  Preview");
+    send_keys(&mut state, &[key(KeyCode::Esc)], today);
+    send_keys(&mut state, &[key(KeyCode::Char('k'))], today);
+
+    // 2. Tasks & Inline Calendar Scheduler (`x`, `]`, `c`, `Ctrl+s`)
+    let c2 = "2/6 · Tasks & Schedule";
+    send_keys(&mut state, &[key(KeyCode::Char('2'))], today);
+    snap(&state, 0.45, c2, "2  Tasks");
+    send_keys(&mut state, &[key(KeyCode::Char('j'))], today);
+    snap(&state, 0.40, c2, "j");
+    send_keys(&mut state, &[key(KeyCode::Char('x'))], today);
+    snap(&state, 0.60, c2, "x  Done");
     send_keys(
         &mut state,
         &[
-            key(KeyCode::Char('[')),
-            key(KeyCode::Char('k')),
-            key(KeyCode::Char('k')),
+            key(KeyCode::Char(']')),
+            key(KeyCode::Char(']')),
+            key(KeyCode::Char(']')),
         ],
         today,
     );
-
-    // 2. Tasks Pane & Live Toggle + Filter Tabs
-    send_keys(&mut state, &[key(KeyCode::Char('2'))], today);
-    snap(&state, 0.55);
-    send_keys(&mut state, &[key(KeyCode::Char('j'))], today); // Select Benchmark task
-    snap(&state, 0.55);
-    send_keys(&mut state, &[key(KeyCode::Char('x'))], today); // Mark done -> moves to Done tab
-    snap(&state, 0.7);
-    send_keys(
-        &mut state,
-        &[
-            key(KeyCode::Char(']')),
-            key(KeyCode::Char(']')),
-            key(KeyCode::Char(']')),
-        ],
-        today,
-    ); // Cycle Active -> Today -> Late -> Done
-    snap(&state, 0.75);
-    send_keys(&mut state, &[key(KeyCode::Char('x'))], today); // Reopen task from Done
-    send_keys(&mut state, &[key(KeyCode::Char(']'))], today); // Back to Active
+    snap(&state, 0.60, c2, "]  Done tab");
+    send_keys(&mut state, &[key(KeyCode::Char('x'))], today);
+    send_keys(&mut state, &[key(KeyCode::Char(']'))], today);
     send_keys(&mut state, &[key(KeyCode::Char('j'))], today);
-    snap(&state, 0.55);
 
-    // 3. Inline Task & Calendar Editor Modal (`c`)
     send_keys(&mut state, &[key(KeyCode::Char('c'))], today);
-    snap(&state, 0.9);
-    send_keys(&mut state, &[key(KeyCode::Char('l'))], today); // Shift due to Dec 18
-    snap(&state, 0.7);
-    send_keys(&mut state, &[key(KeyCode::Tab)], today); // Priority field
-    snap(&state, 0.6);
-    send_keys(&mut state, &[ctrl('s')], today); // Save
-    snap(&state, 0.7);
+    snap(&state, 0.70, c2, "c  Schedule");
+    send_keys(&mut state, &[key(KeyCode::Char('l'))], today);
+    snap(&state, 0.50, c2, "l  +1 day");
+    send_keys(&mut state, &[key(KeyCode::Tab)], today);
+    snap(&state, 0.45, c2, "Tab  Priority");
+    send_keys(&mut state, &[ctrl('s')], today);
+    snap(&state, 0.55, c2, "Ctrl+s  Save");
 
-    // 4. Monthly Calendar Workspace (`C`)
+    // 3. Monthly Calendar & Tag Explorer (`C`, `#`)
+    let c3 = "3/6 · Calendar & Tags";
     send_keys(&mut state, &[key(KeyCode::Char('C'))], today);
-    snap(&state, 0.9);
-    send_keys(&mut state, &[key(KeyCode::Char('l'))], today); // Dec 18
-    snap(&state, 0.8);
+    snap(&state, 0.65, c3, "C  Calendar");
+    send_keys(&mut state, &[key(KeyCode::Char('l'))], today);
+    snap(&state, 0.45, c3, "l  Dec 18");
     send_keys(
         &mut state,
         &[key(KeyCode::Char('t')), key(KeyCode::Char(' '))],
         today,
-    ); // Today -> day tasks
-    snap(&state, 0.9);
+    );
+    snap(&state, 0.70, c3, "t + Space");
 
-    // 5. Tags Workspace (`#`)
     send_keys(&mut state, &[key(KeyCode::Char('#'))], today);
-    snap(&state, 0.8);
+    snap(&state, 0.55, c3, "#  Tags");
     send_keys(&mut state, &[key(KeyCode::Char('j'))], today);
-    snap(&state, 0.6);
-    send_keys(&mut state, &[key(KeyCode::Enter)], today); // Filter by tag -> Preview
-    snap(&state, 0.8);
-    send_keys(&mut state, &[key(KeyCode::Esc)], today); // Clear filter
+    snap(&state, 0.40, c3, "j  #rag");
+    send_keys(&mut state, &[key(KeyCode::Enter)], today);
+    snap(&state, 0.55, c3, "Enter  Filter");
+    send_keys(&mut state, &[key(KeyCode::Esc)], today);
 
-    // 6. Fuzzy + Hybrid Vault Search (`/`)
+    // 4. Vault-Wide Fuzzy + Hybrid Search (`/`)
+    let c4 = "4/6 · Hybrid Search";
     send_keys(&mut state, &[key(KeyCode::Char('/'))], today);
-    snap(&state, 0.45);
+    snap(&state, 0.35, c4, "/  Search");
     for ch in ['f', 'a', 'i', 's', 's'] {
         send_keys(&mut state, &[key(KeyCode::Char(ch))], today);
-        if matches!(ch, 'a' | 's') {
-            snap(&state, 0.35);
-        }
+        snap(&state, 0.14, c4, &format!("type '{ch}'"));
     }
     state.apply_bridge_event(BridgeEvent::SearchResults {
         query: "faiss".into(),
@@ -522,68 +623,111 @@ fn render_demo_frames(out_dir: &Path, today: NaiveDate) {
             score: 0.94,
         }],
     });
-    snap(&state, 1.0);
+    snap(&state, 0.85, c4, "Hybrid RAG");
     send_keys(&mut state, &[key(KeyCode::Esc)], today);
 
-    // 7. Agentic RAG Prompt (`i`) + Streaming Reply
+    // 5. Conversational Multi-Tool Agent (`i`)
+    let c5 = "5/6 · Conversational Agent";
     send_keys(&mut state, &[key(KeyCode::Char('i'))], today);
-    snap(&state, 0.4);
-    for chunk in ["what needs ", "attention today?"] {
-        for ch in chunk.chars() {
-            send_keys(&mut state, &[key(KeyCode::Char(ch))], today);
+    snap(&state, 0.35, c5, "i  Insert");
+    let q1 = "what needs attention today?";
+    for (i, ch) in q1.chars().enumerate() {
+        send_keys(&mut state, &[key(KeyCode::Char(ch))], today);
+        if i % 3 == 2 || i + 1 == q1.len() {
+            snap(&state, 0.10, c5, "Prompting…");
         }
-        snap(&state, 0.35);
     }
     send_keys(&mut state, &[key(KeyCode::Enter)], today);
     state.apply_bridge_event(BridgeEvent::AgentThinking);
-    snap(&state, 0.5);
+    snap(&state, 0.35, c5, "Enter  Ask");
+
     state.apply_bridge_event(BridgeEvent::AgentToolCall {
-        tool: "list_tasks".into(),
+        tool: "get_todos".into(),
     });
+    snap(&state, 0.28, c5, "tool: get_todos");
     state.apply_bridge_event(BridgeEvent::AgentToolResult {
-        tool: "list_tasks".into(),
+        tool: "get_todos".into(),
+        ok: true,
+    });
+    state.apply_bridge_event(BridgeEvent::AgentToolCall {
+        tool: "search_notes".into(),
+    });
+    snap(&state, 0.28, c5, "tool: search_notes");
+    state.apply_bridge_event(BridgeEvent::AgentToolResult {
+        tool: "search_notes".into(),
         ok: true,
     });
     state.apply_bridge_event(BridgeEvent::AgentChunk {
         text: "You have **1 overdue** and **2 due today**:\n- Audit Todoist 429 backoff queue `due:2026-12-15` [!] #sync\n".into(),
     });
-    snap(&state, 0.45);
-    state.apply_bridge_event(BridgeEvent::AgentToolCall {
-        tool: "hybrid_search".into(),
-    });
-    state.apply_bridge_event(BridgeEvent::AgentToolResult {
-        tool: "hybrid_search".into(),
-        ok: true,
-    });
+    snap(&state, 0.35, c5, "Streaming…");
     state.apply_bridge_event(BridgeEvent::AgentChunk {
-        text: "- Benchmark hybrid FAISS + BM25 latency `due:2026-12-18` [!] #rag\n- Weekly vault consistency check `due:2026-12-17` (weekly)\n\nLogged findings in journals/2026-12-17.md.".into(),
+        text: "- Weekly vault consistency check `due:2026-12-17` (weekly)\n- Benchmark hybrid FAISS + BM25 latency `due:2026-12-18` [!] #rag\n\nSee [[architecture]] and journals/2026-12-17.md.".into(),
     });
     state.apply_bridge_event(BridgeEvent::AgentDone {
         reply: "\
 You have **1 overdue** and **2 due today**:
 - Audit Todoist 429 backoff queue `due:2026-12-15` [!] #sync
-- Benchmark hybrid FAISS + BM25 latency `due:2026-12-18` [!] #rag
 - Weekly vault consistency check `due:2026-12-17` (weekly)
+- Benchmark hybrid FAISS + BM25 latency `due:2026-12-18` [!] #rag
 
-Logged findings in journals/2026-12-17.md."
+See [[architecture]] and journals/2026-12-17.md."
             .into(),
         intent: "question".into(),
         action_text: String::new(),
         action_date: None,
         action_time: None,
         action_tags: Vec::new(),
-        tool_calls: vec!["list_tasks".into(), "hybrid_search".into()],
+        tool_calls: vec!["get_todos".into(), "search_notes".into()],
         references: vec![
             "journals/2026-12-17.md".into(),
             "pages/architecture.md".into(),
         ],
     });
-    state.referenced_notes = vec![
-        "journals/2026-12-17.md".into(),
-        "pages/architecture.md".into(),
-    ];
+    snap(&state, 0.90, c5, "Cited refs");
+
+    // Multi-turn conversational follow-up resolving "the first one"
+    let q2 = "why is the first one queued?";
+    for (i, ch) in q2.chars().enumerate() {
+        send_keys(&mut state, &[key(KeyCode::Char(ch))], today);
+        if i % 4 == 3 || i + 1 == q2.len() {
+            snap(&state, 0.10, c5, "Follow-up…");
+        }
+    }
+    send_keys(&mut state, &[key(KeyCode::Enter)], today);
+    state.apply_bridge_event(BridgeEvent::AgentToolCall {
+        tool: "get_note".into(),
+    });
+    snap(&state, 0.30, c5, "tool: get_note");
+    state.apply_bridge_event(BridgeEvent::AgentToolResult {
+        tool: "get_note".into(),
+        ok: true,
+    });
+    state.apply_bridge_event(BridgeEvent::AgentDone {
+        reply: "\
+It hit a **Todoist HTTP 429** backoff window while reconciling `sync_status='pending'` tasks. Retry honors `Retry-After` without duplicating `<!-- todoist:9012 -->` — details in pages/architecture.md."
+            .into(),
+        intent: "question".into(),
+        action_text: String::new(),
+        action_date: None,
+        action_time: None,
+        action_tags: Vec::new(),
+        tool_calls: vec!["get_note".into()],
+        references: vec!["pages/architecture.md".into()],
+    });
+    snap(&state, 1.00, c5, "Turn memory");
+
+    // 6. Per-Reply Copy (`y`) + Clickable Reference Jump (`p`)
+    let c6 = "6/6 · Copy & Clickable Refs";
     send_keys(&mut state, &[key(KeyCode::Esc)], today);
-    snap(&state, 1.8);
+    send_keys(&mut state, &[key(KeyCode::Char('3'))], today);
+    snap(&state, 0.45, c6, "3  Workspace");
+    send_keys(&mut state, &[key(KeyCode::Char('y'))], today);
+    snap(&state, 0.80, c6, "y  Copy reply");
+    send_keys(&mut state, &[key(KeyCode::Right)], today);
+    snap(&state, 0.50, c6, "→  Select ref");
+    send_keys(&mut state, &[key(KeyCode::Char('p'))], today);
+    snap(&state, 1.50, c6, "p  Preview ref");
 
     // Final duplicate entry required by ffmpeg concat demuxer to hold last frame duration
     manifest.push_str(&format!("file 'frame_{idx:03}.png'\n"));
@@ -615,13 +759,13 @@ fn main() {
     let mut preview_state = base_state(today);
     preview_state.focus = FocusPane::Notes;
     preview_state.main_view = MainView::Preview;
-    render_scene(&out_dir, "tui-preview", &preview_state, today);
+    render_scene(&out_dir, "tui-preview", &preview_state, today, None);
 
     // 2. Calendar + day task scheduler
     let mut cal_state = base_state(today);
     cal_state.focus = FocusPane::Workspace;
     cal_state.main_view = MainView::Calendar;
-    render_scene(&out_dir, "tui-calendar", &cal_state, today);
+    render_scene(&out_dir, "tui-calendar", &cal_state, today, None);
 
     // 3. Task & Calendar Edit Modal
     let mut modal_state = base_state(today);
@@ -633,11 +777,11 @@ fn main() {
         true,
         today,
     ));
-    render_scene(&out_dir, "tui-task-modal", &modal_state, today);
+    render_scene(&out_dir, "tui-task-modal", &modal_state, today, None);
 
-    // 4. Agent conversation + tool traces
+    // 4. Agent conversation + tool traces + [copy] + clickable refs
     let mut agent_state = base_state(today);
-    agent_state.focus = FocusPane::Prompt;
+    agent_state.focus = FocusPane::Workspace;
     agent_state.main_view = MainView::Agent;
     agent_state.chat = vec![
         ChatMessage {
@@ -655,18 +799,22 @@ You have **1 overdue** and **2 due today**:
 - Benchmark hybrid FAISS + BM25 latency `due:2026-12-17` [!] #rag
 - Weekly vault consistency check `due:2026-12-17` (weekly)
 
-Logged findings in journals/2026-12-17.md."
+See [[architecture]] and journals/2026-12-17.md."
                 .into(),
-            references: vec!["journals/2026-12-17.md".into()],
+            references: vec![
+                "journals/2026-12-17.md".into(),
+                "pages/architecture.md".into(),
+            ],
         },
     ];
+    agent_state.chat_selected_msg = Some(1);
     agent_state.live_tools = vec![
         ToolTrace {
-            name: "list_tasks".into(),
+            name: "get_todos".into(),
             ok: Some(true),
         },
         ToolTrace {
-            name: "hybrid_search".into(),
+            name: "search_notes".into(),
             ok: Some(true),
         },
     ];
@@ -674,7 +822,7 @@ Logged findings in journals/2026-12-17.md."
         "journals/2026-12-17.md".into(),
         "pages/architecture.md".into(),
     ];
-    render_scene(&out_dir, "tui-agent", &agent_state, today);
+    render_scene(&out_dir, "tui-agent", &agent_state, today, None);
 
     // 5. Telescope-style Vault Search modal
     let mut search_state = base_state(today);
@@ -689,7 +837,7 @@ Logged findings in journals/2026-12-17.md."
             score: 0.94,
         }],
     });
-    render_scene(&out_dir, "tui-search", &search_state, today);
+    render_scene(&out_dir, "tui-search", &search_state, today, None);
 
     println!("Rendered HTML frames into {}", out_dir.display());
 }

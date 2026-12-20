@@ -6,14 +6,16 @@ Local-first Markdown knowledge base, task scheduler, hybrid RAG agent, and offli
 
 ![LARPer Rust TUI Active Demo](docs/screenshots/larper-demo.gif)
 
+<sub>6-part walkthrough rendered from the real <code>ratatui</code> engine: <b>1.</b> Live Note Filter & Preview → <b>2.</b> Tasks & Inline Schedule Picker → <b>3.</b> Calendar & Tags → <b>4.</b> Fuzzy + Hybrid Search → <b>5.</b> Conversational Multi-Tool Agent → <b>6.</b> Per-Reply Copy & Clickable Citations.</sub>
+
 ---
 
 ## Highlights
 
-- **Rust `ratatui` TUI (`tui/`)**: `nvim` / `lazygit`-inspired 4-pane split layout (`[1] Notes`, `[2] Tasks`, `[3] Workspace`, `[4] Prompt`), strict terminal-native ANSI 16 palette (`Color::Reset` + named colors), and clean `$EDITOR`/`nvim` handoff via `InputGate`.
-- **Markdown-First Vault**: Watches `ACTIVE_FOLDER` (`journals/YYYY-MM-DD.md` + `pages/*.md`), parses hierarchical blocks, `[[wikilinks]]`, `#tags`, due dates, priorities, and recurrence rules into SQLite (`notes.db`) without modifying your source style.
-- **Interactive Calendar & Task Scheduler**: Full-month grid + inline modal date picker with two-way sync to Markdown files (in-place edits without duplicating task lines).
-- **Hybrid RAG & Multi-Tool Agent**: Combines FAISS embeddings (`all-MiniLM-L6-v2`), lexical keyword scoring, `#tag` matches, temporal proximity, and graph expansion (`parent/child` + `[[wikilinks]]`), powering a multi-round tool-calling assistant (`Claude`, `Gemini`, or `OpenRouter` fallback).
+- **Rust `ratatui` TUI (`tui/`)**: `nvim` / `lazygit`-inspired 4-pane split layout (`[1] Notes`, `[2] Tasks`, `[3] Workspace`, `[4] Prompt`), strict terminal-native ANSI 16 palette (`Color::Reset` + named colors), toggleable mouse capture (`[M:on]` via `M`) with click-to-focus/select/open, live `f` note filtering, and clean `$EDITOR`/`nvim` handoff via `InputGate`.
+- **Markdown-First Vault with Repo Isolation**: Watches `ACTIVE_FOLDER` (`journals/YYYY-MM-DD.md` + `pages/*.md`), keeping repo docs (`README.md`, `docs/`, `tui/`, `mobile/`) strictly isolated when a structured vault exists, and parses hierarchical blocks, `[[wikilinks]]`, `#tags`, due dates, priorities, and recurrence rules into SQLite (`notes.db`).
+- **Interactive Calendar & Task Scheduler**: Full-month grid + inline modal date picker with two-way sync to Markdown files (in-place line updates without duplicating tasks).
+- **Hybrid Multi-Hierarchical RAG & Conversational Agent**: Combines flat + 3-granularity hierarchical FAISS indexes (`document`, `paragraph`, `sentence` via `all-MiniLM-L6-v2`), lexical keyword scoring, `#tag` matches, temporal proximity, and graph expansion (`parent/child` + `[[wikilinks]]`). Powers a 9-tool conversational [`PersonalManagerAgent`](src/agent/personal_manager.py) (`Gemini` primary + `OpenRouter` fallback + offline synthesizer) with rolling working memory, per-reply `[copy]` (`y`/`Y`), and clickable `ref:` / `[[wikilink]]` previews (`←`/`→`, `p`/`o`).
 - **Two-Way Todoist Sync**: Reconciles active/completed tasks and `proj:"Project Name"` assignments with stable `<!-- todoist:ID -->` Markdown markers and `Retry-After` rate-limit handling.
 - **Android Companion & Home Screen Widgets (`mobile/`)**: Offline-first Expo React Native app backed by `expo-sqlite` + idempotent outbox sync over private **Tailscale Serve** HTTPS, with QR device pairing and 3 customizable Material You Android widgets.
 
@@ -29,7 +31,7 @@ Local-first Markdown knowledge base, task scheduler, hybrid RAG agent, and offli
 
 ### Agent, Search & Task Scheduler
 
-| Agentic RAG Assistant | Task Editor & Inline Schedule Picker | Vault-Wide Fuzzy + Hybrid Search |
+| Conversational Agent (`[copy]` & Clickable `ref:`) | Task Editor & Inline Schedule Picker | Vault-Wide Fuzzy + Hybrid Search |
 | :---: | :---: | :---: |
 | ![Agent view](docs/screenshots/tui-agent.png) | ![Task modal](docs/screenshots/tui-task-modal.png) | ![Search modal](docs/screenshots/tui-search.png) |
 
@@ -82,9 +84,10 @@ Deep dives:
 ```bash
 git clone https://github.com/ryx9/larper.git
 cd larper
+cp .env.example .env
 ```
 
-Create `.env` in the repository root:
+Edit `.env` (see [`.env.example`](.env.example) for all options):
 
 ```dotenv
 ACTIVE_FOLDER=/absolute/path/to/your/notes
@@ -93,12 +96,11 @@ VECTOR_DB_PATH=faiss_index.bin
 EMBEDDING_MODEL=all-MiniLM-L6-v2
 HF_DIR=.cache/huggingface
 
-# LLM provider (checked in priority order: Anthropic -> Gemini -> OpenRouter)
-ANTHROPIC_API_KEY=
+# LLM providers (Gemini primary -> OpenRouter fallback -> offline synthesizer)
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-2.0-flash
 OPENROUTER_API_KEY=
-OPENROUTER_MODEL=
+OPENROUTER_MODEL=openai/gpt-4.1-mini
 
 # Optional two-way Todoist sync
 TODOIST_ENABLED=false
@@ -153,12 +155,16 @@ Press `?` anywhere inside `larper-tui` for the built-in cheat sheet. Common bind
 | `Tab` / `Shift+Tab` | Cycle panes |
 | `v` / `P` / `A` / `C` / `#` | Cycle Workspace or jump to Preview / Agent / Calendar / Tags |
 | `j` / `k`, `[` / `]` | Navigate items / switch scope (`Pages`, `Journals`, `All`) or task filter (`Active`, `Today`, `Overdue`, `Done`) |
+| `f` | Live-filter Notes list (`Enter` opens, `↓`/`↑` moves selection) |
 | `Enter` / `e` | Open note in `$EDITOR` (`nvim` preferred), or edit task modal in Tasks pane |
 | `a` / `x` / `c` / `d` | Add / toggle done / open task calendar scheduler / delete (with confirm) |
+| `y` / `Y` | Copy selected Agent reply (or full conversation) via `wl-copy` / `xclip` / OSC 52 |
+| `←` / `→`, `p` / `o` | Select Agent citation (`ref:`) or `[[wikilink]]`, preview in Workspace, or open in `$EDITOR` |
+| `M` | Toggle terminal mouse capture (`[M:on]` / `[M:off]`; turn off to drag-select text) |
 | `gj` / `gp` | Open today's journal (`journals/YYYY-MM-DD.md`) / open or create page |
 | `/` / `:` / `i` | Fuzzy + hybrid search / command bar (`:cal`, `:today`, `:page`, `:add`, `:ask`, `:q`) / prompt insert |
 
-Full keybinding, command, modal, and theme details: [docs/TUI.md](docs/TUI.md).
+Full keybinding, command, modal, mouse, and theme details: [docs/TUI.md](docs/TUI.md).
 
 ---
 
@@ -211,16 +217,16 @@ larper/
 ├── config.py               # Pydantic settings loaded from env / .env
 ├── tui/                    # Rust ratatui TUI crate (larper-tui)
 │   ├── src/                # app, ui, state, data, markdown, calendar, theme, protocol
-│   └── examples/           # Deterministic TestBackend screenshot renderer
+│   └── examples/           # Deterministic TestBackend screenshot & demo renderer
 ├── src/
 │   ├── TUI/                # Python NDJSON stdio bridge (bridge.py) + legacy Textual UI
 │   ├── ingestion/          # Watchdog, Markdown parser, SQLite schema/adapters, Todoist sync
-│   ├── rag/                # SentenceTransformer loader, FAISS vector DB, hybrid retrieval
-│   ├── agent/              # Multi-tool PersonalManagerAgent loop
+│   ├── rag/                # SentenceTransformer loader, flat + multi-hierarchical FAISS, hybrid retrieval
+│   ├── agent/              # 9-tool conversational PersonalManagerAgent loop + working memory
 │   ├── api/                # FastAPI routes, schemas, SHA-256 bearer token auth
-│   └── services/           # Shared async service layer, file locks, idempotent outbox sync
+│   └── services/           # Shared async service layer, workspace isolation, locks, outbox sync
 ├── mobile/                 # Expo React Native Android companion + Material You widgets plugin
-├── scripts/                # Tailscale Serve helper & DB backfill scripts
+├── scripts/                # Tailscale Serve helper, DB backfill & demo GIF renderer
 ├── docs/                   # Architecture, TUI manual, API & sync spec, screenshots
 └── tests/                  # Python pytest unit & integration suite
 ```
@@ -235,11 +241,11 @@ cargo fmt --manifest-path tui/Cargo.toml --check
 cargo test --manifest-path tui/Cargo.toml
 cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings
 
-# Python parser, ingestion, RAG, Todoist sync, FastAPI & bridge tests
-uv run pytest -q
+# Python parser, ingestion, RAG, conversational agent, Todoist sync, FastAPI & bridge tests
+uv run pytest -q tests/test_api_and_sync.py tests/test_tasks.py tests/test_todoist_sync.py tests/test_tui_bridge.py tests/test_tui_launcher.py tests/test_store_paths.py tests/test_agent.py tests/test_parser.py
 
-# Mobile Vitest tests (offline DB, outbox sync, markdown, calendar, widgets)
-cd mobile && npm test
+# Mobile Vitest tests & TypeScript typecheck
+cd mobile && npm test && npm run typecheck
 ```
 
 ---

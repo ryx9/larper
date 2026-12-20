@@ -31,7 +31,7 @@ uv run python api_server.py --rotate --device "Pixel 9"
 uv run python api_server.py --pair --serve
 ```
 
-See [docs/MOBILE_SETUP.md](MOBILE_SETUP.md) for Tailscale Serve (`./scripts/start_tailscale_serve.sh`) and Android home screen widget setup.
+See [docs/MOBILE_SETUP.md](MOBILE_SETUP.md) for Tailscale Serve (`./scripts/start_tailscale_serve.sh [--device "..."] [--no-qr]`) and Android home screen widget setup.
 
 ---
 
@@ -52,8 +52,8 @@ See [docs/MOBILE_SETUP.md](MOBILE_SETUP.md) for Tailscale Serve (`./scripts/star
 | :--- | :--- | :--- |
 | `GET` | `/api/notes` | List notes. Supports `tag`, `note_type` (`journal`/`page`), `q`, `limit` (`1..1000`), `offset`, `include_content=true`. Triggers a throttled (`5s`) workspace sync on `offset=0`. |
 | `GET` | `/api/notes/by-path?path=...` | Fetch full `NoteDetail` by relative vault path. |
-| `POST` | `/api/notes` | Create note (`title`, `content`, optional `file_path`, `note_type`, `operation_id`). |
-| `GET` | `/api/notes/{note_id}` | Fetch `NoteDetail` by ID. |
+| `POST` | `/api/notes` | Create note (`title`, `content`, optional `file_path`, `note_type` = `"page"` \| `"journal"`, `operation_id`). Paths under `journals/` or `pages/` normalize cleanly relative to `ACTIVE_FOLDER`. |
+| `GET` | `/api/notes/{note_id}` | Fetch `NoteDetail` (including `backlinks`) by ID. |
 | `PATCH` | `/api/notes/{note_id}` | Update `title`/`content` with optional `base_revision` and `operation_id`. Returns `409 Conflict` on stale revision. |
 | `DELETE` | `/api/notes/{note_id}` | Delete note from SQLite and disk (`?base_revision=&operation_id=`). |
 | `GET` | `/api/tags` | List all extracted `#tags` with usage counts. |
@@ -73,9 +73,9 @@ See [docs/MOBILE_SETUP.md](MOBILE_SETUP.md) for Tailscale Serve (`./scripts/star
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/search` | Hybrid or mode-scoped search (`q`, `mode=hybrid\|fuzzy\|tags`, `tag`, `k=1..50`). |
-| `POST` | `/api/ask` | Query `PersonalManagerAgent` (`query`, optional `history`, `k`) and return answer + referenced notes + tool calls. |
+| `POST` | `/api/ask` | Query [`PersonalManagerAgent`](../src/agent/personal_manager.py) (`query`, `history` list of `{"role": "user" \| "assistant", "content": ...}` turns, `k=1..20`) and return `answer`, `sources` (`note_id`, `title`, `file_path`, `excerpt`, `score`), `tool_calls`, and `mode`. |
 | `POST` | `/api/sync/operations` | Execute an ordered batch of mobile outbox mutations idempotently. |
-| `GET` | `/api/sync/status` | Return server watermark timestamp, note/task counts, and last sync summary. |
+| `GET` | `/api/sync/status` | Return server watermark timestamp, note/task counts, max revisions, and recent operations summary. |
 
 ---
 

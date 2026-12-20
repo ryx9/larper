@@ -31,10 +31,12 @@ Do **not** use `tailscale funnel`. Use `tailscale serve` so traffic stays strict
 
 1. Expose the API privately on port `8443` and print a terminal pairing QR code (leaves any existing port `443` service untouched):
    ```bash
-   ./scripts/start_tailscale_serve.sh
-   # Equivalent manual command:
-   # tailscale serve --bg --https=8443 http://127.0.0.1:8765
-   # uv run python api_server.py --pair
+   ./scripts/start_tailscale_serve.sh --device "My Android"
+   # Flags:
+   #   --device "Name"   Label the paired device token (default: "Android Companion")
+   #   --no-qr           Configure Tailscale Serve and print URL without minting a QR token
+   # Env overrides:
+   #   LARPER_API_PORT (8765), LARPER_TAILSCALE_HTTPS_PORT (8443), LARPER_PAIR_DEVICE
    ```
 
 2. Start the FastAPI companion server (runs alongside your existing workspace):
@@ -74,6 +76,11 @@ Do **not** use `tailscale funnel`. Use `tailscale serve` so traffic stays strict
    - Open **Settings → Scan Laptop Pairing QR** in LARPer Mobile and point your camera at the terminal QR (or tap/open the `larper://pair?...` link).
    - Credentials are saved encrypted in Android Keystore via `expo-secure-store`.
 
+### App Screens (`mobile/app/`)
+
+- **Tabs (`(tabs)/`)**: Home (`index.tsx`), Notes (`notes.tsx`), Quick Capture (`capture.tsx`), Tasks (`tasks.tsx`), Full-Text Search (`search.tsx`).
+- **Detail & AI Routes**: Ask AI multi-turn chat (`ask.tsx`), Note viewer/editor (`note/[id].tsx`), Task editor (`task/[id].tsx`), Widget Studio (`widgets.tsx`), Settings & Pairing (`settings.tsx`).
+
 ## 4. Cute Customizable Android Home Screen Widgets
 
 Open **Widget Studio** (grid icon on Home or **Settings → Home Screen Widget Studio**) to customize three native Android widgets:
@@ -87,11 +94,11 @@ Each widget can be customized independently:
 - **Cute Pastel Presets** (*Matcha Sprout*, *Peach Cream*, *Lavender Milk*, *Cloud Sky*, *Terracotta Clay*, *Warm Charcoal*)
 - **Custom Hex Accent**, **Mascot Badge** (🌱 🐱 ✨ 📓 ☁️), **Corner Roundness**, **Opacity**, and **Layout Density**.
 
-> Native Android home screen widgets are generated automatically during `expo prebuild` / `npx expo run:android` via `mobile/plugins/withLarperWidgets.js`.
+> Native Android home screen widgets and ProGuard release rules are generated automatically during `expo prebuild` / `npx expo run:android` via [`mobile/plugins/withLarperWidgets.js`](../mobile/plugins/withLarperWidgets.js) and [`mobile/plugins/withReleaseProguardRules.js`](../mobile/plugins/withReleaseProguardRules.js).
 
 ## 5. Offline Outbox, Search & Conflict Handling
 
 - Full Markdown note bodies, metadata, and tasks sync into `expo-sqlite` (`larper_mobile.db`) for complete offline browsing and ranked full-text search (Search tab + In-Note Find).
 - Creates, edits, completions, and deletions write immediately to local SQLite and append a UUID-keyed operation to `outbox_operations`.
 - Failed syncs retry automatically with exponential backoff capped at 5 minutes (`2s -> 4s -> 8s ... -> 5m`), plus immediate sync on app foregrounding and connectivity restoration.
-- If both laptop and Android modify the same note or task revision, LARPer preserves both and surfaces a **Keep Mine** / **Use Laptop** resolution prompt in Home and Settings.
+- If both laptop and Android modify the same note or task revision, LARPer preserves both and surfaces a **Keep Mine** / **Use Laptop** resolution banner in Home and Settings.

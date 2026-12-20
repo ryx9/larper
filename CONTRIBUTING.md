@@ -45,7 +45,7 @@ cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings
 ### Python Backend (`src/`, `tests/`)
 
 ```bash
-uv run pytest -q tests/test_api_and_sync.py tests/test_tasks.py tests/test_todoist_sync.py tests/test_tui_bridge.py tests/test_tui_launcher.py tests/test_store_paths.py tests/test_agent.py
+uv run pytest -q tests/test_api_and_sync.py tests/test_tasks.py tests/test_todoist_sync.py tests/test_tui_bridge.py tests/test_tui_launcher.py tests/test_store_paths.py tests/test_agent.py tests/test_parser.py
 ```
 
 - Keep Markdown + SQLite mutations free of duplicates (edit task lines in place; preserve `<!-- todoist:ID -->` markers).
@@ -58,6 +58,14 @@ cd mobile
 npm install --legacy-peer-deps
 npm test
 npm run typecheck
+```
+
+### Regenerating TUI Screenshots & Demo GIF
+
+If your PR changes [`tui/src/ui.rs`](tui/src/ui.rs) or other visible UI behavior, regenerate the synthetic screenshots and demo GIF (requires `chromium`, `magick`, and `ffmpeg`):
+
+```bash
+./scripts/render_demo.sh
 ```
 
 ---
