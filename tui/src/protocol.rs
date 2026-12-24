@@ -40,6 +40,7 @@ pub enum BridgeRequest {
     NoteParse {
         file_path: String,
     },
+    TodoistSync,
     Shutdown,
 }
 
@@ -169,6 +170,7 @@ mod tests {
             BridgeRequest::NoteParse {
                 file_path: "journals/2026-12-17.md".into(),
             },
+            BridgeRequest::TodoistSync,
             BridgeRequest::Shutdown,
         ];
 

@@ -143,6 +143,10 @@ class BridgeRuntime:
             await self._handle_note_parse(req)
             return True
 
+        if op == "todoist_sync":
+            await self._handle_todoist_sync()
+            return True
+
         emit_event({"event": "error", "message": f"unknown op: {op}"})
         return True
 
@@ -398,16 +402,42 @@ class BridgeRuntime:
                 }
             )
 
+    async def _handle_todoist_sync(self) -> None:
+        await self._await_db()
+        from config import settings
+        from src.ingestion.sync_worker import sync_once
+
+        if not getattr(settings, "TODOIST_ENABLED", False) or not getattr(
+            settings, "TODOIST_API_KEY", ""
+        ):
+            emit_event({"event": "status", "message": "todoist sync disabled"})
+            emit_event({"event": "vault_changed", "path": None})
+            return
+        try:
+            await sync_once()
+            emit_event({"event": "status", "message": "todoist synced"})
+            emit_event({"event": "vault_changed", "path": None})
+        except Exception as exc:
+            emit_event({"event": "status", "message": f"todoist sync err: {exc}"})
+            emit_event({"event": "vault_changed", "path": None})
+
 
 async def _watch_ui_queue() -> None:
+    from src.core.events import SyncEvent
     from src.core.queue import ui_update_queue
 
     while True:
         try:
             event = await asyncio.wait_for(ui_update_queue.get(), timeout=1.0)
             path = getattr(event, "path", None)
-            if path and str(path).endswith(".md"):
+            if isinstance(event, SyncEvent):
+                emit_event(
+                    {"event": "vault_changed", "path": str(path) if path else None}
+                )
+            elif path and str(path).endswith(".md"):
                 emit_event({"event": "vault_changed", "path": str(path)})
+            elif path is None:
+                emit_event({"event": "vault_changed", "path": None})
         except asyncio.TimeoutError:
             continue
         except asyncio.CancelledError:

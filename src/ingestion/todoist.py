@@ -88,7 +88,7 @@ class TodoistClient:
         response = await self._request(
             "POST", "/tasks", json=self._task_payload(task), headers=headers or {}
         )
-        return response.json()
+        return response.json() if response.content else {}
 
     async def update_task(
         self,
@@ -105,7 +105,7 @@ class TodoistClient:
         response = await self._request(
             "POST", f"/tasks/{task_id}", json=payload
         )
-        return response.json()
+        return response.json() if response.content else {}
 
     async def move_task(self, task_id: str, project_id: str) -> None:
         await self._request(
@@ -122,11 +122,14 @@ class TodoistClient:
             "labels": _labels(task["tags"]),
             "due_date": None,
         }
-        due_date = task.get("due_date")
+        due_date = (task.get("due_date") or "").strip()
         if due_date:
-            if "T" in due_date:
+            if "T" in due_date or (" " in due_date and len(due_date) > 10):
                 payload.pop("due_date")
-                payload["due_datetime"] = due_date
+                normalized_dt = due_date.replace(" ", "T", 1)
+                if len(normalized_dt) == 16 and normalized_dt[10] == "T":
+                    normalized_dt = f"{normalized_dt}:00"
+                payload["due_datetime"] = normalized_dt
                 if task.get("todoist_due_timezone"):
                     payload["due_timezone"] = task["todoist_due_timezone"]
             else:

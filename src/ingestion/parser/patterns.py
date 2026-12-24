@@ -62,7 +62,7 @@ RECURRENCE_PATTERN = re.compile(
 LINK_PATTERN = re.compile(r"\[\[([^\[\]]+?)\]\]")
 
 DUE_DATE_PATTERN = re.compile(
-    r"(?:due:|@due)\s*(\d{4}[-/]\d{2}[-/]\d{2}"
+    r"(?:due:|@due:?)\s*(\d{4}[-/]\d{2}[-/]\d{2}"
     r"(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
     r"\s*(?:AM|PM)?(?:Z|[+-]\d{2}:?\d{2})?)?)",
     re.IGNORECASE,
@@ -70,21 +70,41 @@ DUE_DATE_PATTERN = re.compile(
 
 START_DATE_PATTERN = re.compile(r"@start\s*(\d{4}[-/]\d{2}[-/]\d{2})", re.IGNORECASE)
 
-# Natural-language relative/weekday date phrases, e.g. "tomorrow", "next friday",
-# "in 3 days", "this saturday", "next month". Deliberately narrow (keyword-anchored)
-# rather than a free-text scan, so it doesn't misfire on ordinary words in a task
-# title (e.g. "may", "will", "no").
+_TIME_SUFFIX = (
+    r"(?:at\s+)?\d{1,2}:\d{2}\s*(?:AM|PM)?"
+    r"|(?:at\s+)?\d{1,2}\s*(?:AM|PM)"
+    r"|(?:at\s+)?(?:noon|midnight|morning|afternoon|evening|eod)"
+)
+
+_RELATIVE_DAY_WORDS = (
+    r"day\s+after\s+tomorrow"
+    r"|today|tod|2day|tonight|tonite"
+    r"|tomorrow|tomrrow|tomorow|tommorow|tomorw|tomrw|tmrw|tmr|2morrow|2mrw"
+    r"|yesterday|yestarday|yesterdy|yday"
+)
+
+_WEEKDAY_WORDS = r"(?:mon|tue(?:s)?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)day"
+
+# Natural-language relative/weekday date phrases, e.g. "tomorrow", "tomrrow 10AM",
+# "next friday at 3pm", "10am tomorrow", "in 3 days". Deliberately keyword-anchored
+# so it doesn't misfire on ordinary words in a task title (e.g. "may", "will", "no").
 NATURAL_DATE_PATTERN = re.compile(
-    r"""\b(
-        today|tonight|tomorrow|yesterday
-        |next\s+(?:mon|tues?|wednes|thurs?|fri|satur|sun)day
-        |this\s+(?:mon|tues?|wednes|thurs?|fri|satur|sun)day
-        |next\s+(?:week|month|year)
-        |in\s+\d+\s+(?:days?|weeks?|months?|years?)
-        |on\s+(?:mon|tues?|wednes|thurs?|fri|satur|sun)day
-        |(?:mon|tues?|wednes|thurs?|fri|satur|sun)day
-    )\b(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:AM|PM)?|"
-    r"\s+\d{1,2}:\d{2}\s*(?:AM|PM)?|"
-    r"\s+\d{1,2}\s*(?:AM|PM))?""",
+    rf"""
+    \b(?:
+        (?:in\s+\d+\s+(?:hours?|hrs?|minutes?|mins?))
+        |
+        (?:(?:{_TIME_SUFFIX})\s+(?:on\s+)?(?:{_RELATIVE_DAY_WORDS}|next\s+{_WEEKDAY_WORDS}|this\s+{_WEEKDAY_WORDS}|{_WEEKDAY_WORDS}))
+        |
+        (?:
+            {_RELATIVE_DAY_WORDS}
+            |next\s+{_WEEKDAY_WORDS}
+            |this\s+{_WEEKDAY_WORDS}
+            |next\s+(?:week|month|year)
+            |in\s+\d+\s+(?:days?|weeks?|months?|years?)
+            |on\s+{_WEEKDAY_WORDS}
+            |{_WEEKDAY_WORDS}
+        )(?:\s+(?:{_TIME_SUFFIX}))?
+    )\b
+    """,
     re.IGNORECASE | re.VERBOSE,
 )

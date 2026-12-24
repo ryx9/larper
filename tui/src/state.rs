@@ -839,6 +839,13 @@ impl AppState {
                 return self.toggle_mouse_capture();
             }
             KeyCode::Char('r') => {
+                if self.bridge_ready && self.todoist_enabled {
+                    self.status_msg = "syncing & refreshing…".into();
+                    return vec![
+                        AppEffect::SendBridge(BridgeRequest::TodoistSync),
+                        AppEffect::ReloadVault,
+                    ];
+                }
                 self.status_msg = "refreshing…".into();
                 return vec![AppEffect::ReloadVault];
             }
@@ -1467,8 +1474,16 @@ impl AppState {
                 }
             }
             "sync" | "refresh" => {
-                self.status_msg = "reloading vault…".into();
-                vec![AppEffect::ReloadVault]
+                if self.bridge_ready {
+                    self.status_msg = "syncing & reloading vault…".into();
+                    vec![
+                        AppEffect::SendBridge(BridgeRequest::TodoistSync),
+                        AppEffect::ReloadVault,
+                    ]
+                } else {
+                    self.status_msg = "reloading vault…".into();
+                    vec![AppEffect::ReloadVault]
+                }
             }
             "mouse" => {
                 let target = match arg.to_ascii_lowercase().as_str() {
@@ -2022,9 +2037,26 @@ impl AppState {
                 match intent.as_str() {
                     "task" if !action_text.trim().is_empty() => {
                         self.status_msg = format!("task: {}", action_text.trim());
+                        let due_date = match (
+                            action_date
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty()),
+                            action_time
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty()),
+                        ) {
+                            (Some(d), Some(t)) if !d.contains('T') && !d.contains(' ') => {
+                                Some(format!("{d}T{t}"))
+                            }
+                            (Some(d), _) => Some(d.to_string()),
+                            (None, Some(t)) => Some(format!("{}T{t}", today_date())),
+                            (None, None) => None,
+                        };
                         vec![AppEffect::CreateTask {
                             title: action_text,
-                            due_date: action_date,
+                            due_date,
                             priority: None,
                             tags: action_tags,
                             recurrence: None,
@@ -2067,7 +2099,8 @@ impl AppState {
                 Vec::new()
             }
             BridgeEvent::VaultChanged { path } => {
-                if let Some(p) = path
+                if self.current_file.is_none()
+                    && let Some(p) = path
                     && p.ends_with(".md")
                 {
                     let clean =
@@ -3084,5 +3117,71 @@ mod tests {
         let on_eff = st.execute_command("mouse on", today);
         assert_eq!(on_eff, vec![AppEffect::SetMouseCapture(true)]);
         assert!(st.mouse_capture);
+    }
+
+    #[test]
+    fn agent_done_combines_date_and_time_and_sync_triggers_bridge() {
+        let (mut st, today) = sample_state();
+        st.bridge_ready = true;
+        st.todoist_enabled = true;
+        st.current_file = Some("pages/current.md".into());
+
+        // AgentDone with task intent combines action_date + action_time
+        let effects = st.apply_bridge_event(BridgeEvent::AgentDone {
+            intent: "task".into(),
+            reply: "Added task".into(),
+            action_text: "call mom".into(),
+            action_date: Some("2026-12-25".into()),
+            action_time: Some("10:00".into()),
+            action_tags: vec!["personal".into()],
+            tool_calls: vec![],
+            references: vec![],
+        });
+        assert_eq!(
+            effects,
+            vec![AppEffect::CreateTask {
+                title: "call mom".into(),
+                due_date: Some("2026-12-25T10:00".into()),
+                priority: None,
+                tags: vec!["personal".into()],
+                recurrence: None,
+                file_path: Some("pages/current.md".into()),
+            }]
+        );
+
+        // :sync emits TodoistSync + ReloadVault when bridge is ready
+        let sync_eff = st.execute_command("sync", today);
+        assert_eq!(
+            sync_eff,
+            vec![
+                AppEffect::SendBridge(BridgeRequest::TodoistSync),
+                AppEffect::ReloadVault,
+            ]
+        );
+
+        // `r` emits TodoistSync + ReloadVault when bridge_ready && todoist_enabled
+        let r_eff = st.handle_key(key(KeyCode::Char('r')), today);
+        assert_eq!(
+            r_eff,
+            vec![
+                AppEffect::SendBridge(BridgeRequest::TodoistSync),
+                AppEffect::ReloadVault,
+            ]
+        );
+
+        // VaultChanged must not hijack an already-open note
+        let vc_eff = st.apply_bridge_event(BridgeEvent::VaultChanged {
+            path: Some("/vault/journals/2026-12-24.md".into()),
+        });
+        assert_eq!(vc_eff, vec![AppEffect::ReloadVault]);
+        assert_eq!(st.current_file.as_deref(), Some("pages/current.md"));
+
+        // When no file is open, VaultChanged may select the changed note
+        st.current_file = None;
+        let vc_empty_eff = st.apply_bridge_event(BridgeEvent::VaultChanged {
+            path: Some("/vault/journals/2026-12-24.md".into()),
+        });
+        assert_eq!(vc_empty_eff, vec![AppEffect::ReloadVault]);
+        assert_eq!(st.current_file.as_deref(), Some("journals/2026-12-24.md"));
     }
 }

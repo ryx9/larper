@@ -1454,9 +1454,13 @@ class PersonalManagerAgent:
         self, text: str, now: datetime
     ) -> tuple[str | None, str | None]:
         from datetime import timedelta
+        from src.ingestion.parser.extractors import _normalize_natural_phrase
 
-        lower = text.lower()
-        t = self._extract_time(text)
+        normalized = _normalize_natural_phrase(text)
+        lower = normalized.lower()
+        t = self._extract_time(normalized)
+        if "day after tomorrow" in lower:
+            return (now.date() + timedelta(days=2)).isoformat(), t
         if "tomorrow" in lower:
             return (now.date() + timedelta(days=1)).isoformat(), t
         if "today" in lower or "tonight" in lower:
@@ -1467,7 +1471,7 @@ class PersonalManagerAgent:
             from dateparser.search import search_dates
 
             matches = search_dates(
-                text,
+                normalized,
                 settings={"RELATIVE_BASE": now, "PREFER_DATES_FROM": "future"},
             )
             if matches:
@@ -1476,7 +1480,7 @@ class PersonalManagerAgent:
                     parsed.date().isoformat(),
                     t
                     or (
-                        parsed.strftime("%H:%M") if self._time_re.search(text) else None
+                        parsed.strftime("%H:%M") if self._time_re.search(normalized) else None
                     ),
                 )
         except Exception:

@@ -67,9 +67,101 @@ def test_extract_task_meta_preserves_natural_due_times():
     )
     assert task["due_date"].endswith("T16:00")
 
+
+def test_extract_task_meta_handles_due_colon_typos_and_explicit_times():
+    from datetime import datetime, timedelta
+    from src.ingestion.parser.extractors import _resolve_natural_date
+
+    # Fixed base time that is deliberately NOT 10:00 or 21:30
+    evening = datetime(2026, 12, 24, 22, 51)
+    morning = datetime(2026, 12, 24, 8, 0)
+
+    assert _resolve_natural_date("tomrrow 10AM", evening) == "2026-12-25T10:00"
+    assert _resolve_natural_date("tomorrow 10AM", evening) == "2026-12-25T10:00"
+    assert _resolve_natural_date("tmrw 9:30pm", evening) == "2026-12-25T21:30"
+    assert _resolve_natural_date("10AM tomorrow", evening) == "2026-12-25T10:00"
+    assert _resolve_natural_date("10am", morning) == "2026-12-24T10:00"
+    assert _resolve_natural_date("10am", evening) == "2026-12-25T10:00"
+    assert _resolve_natural_date("tomorrow noon", evening) == "2026-12-25T12:00"
+    assert _resolve_natural_date("noon", morning) == "2026-12-24T12:00"
+    assert _resolve_natural_date("noon", evening) == "2026-12-25T12:00"
+    assert _resolve_natural_date("in 2 hours", evening) == "2026-12-25T00:51"
+    assert _resolve_natural_date("day after tomorrow 8:15am", evening) == "2026-12-26T08:15"
+
+    # Full task extraction with `@due:` colon and typo
+    tomorrow = (datetime.now() + timedelta(days=1)).date().isoformat()
+    task_typo = _extract_task_meta(
+        "- [ ] call mom @due: tomrrow 10AM",
+        "call mom @due: tomrrow 10AM",
+        "",
+        1,
+    )
+    assert task_typo["title"] == "call mom"
+    assert task_typo["due_date"] == f"{tomorrow}T10:00"
+
+    task_exact = _extract_task_meta(
+        "- [ ] call mom @due: tomorrow 10AM",
+        "call mom @due: tomorrow 10AM",
+        "",
+        2,
+    )
+    assert task_exact["title"] == "call mom"
+    assert task_exact["due_date"] == f"{tomorrow}T10:00"
+
+    task_due_colon = _extract_task_meta(
+        "- [ ] review PR due: tmrw 9:30pm #dev",
+        "review PR due: tmrw 9:30pm #dev",
+        "",
+        3,
+    )
+    assert task_due_colon["title"] == "review PR"
+    assert task_due_colon["tags"] == "dev"
+    assert task_due_colon["due_date"] == f"{tomorrow}T21:30"
+
+    task_pure_time = _extract_task_meta(
+        "- [ ] standup @due: 10am",
+        "standup @due: 10am",
+        "",
+        4,
+    )
+    assert task_pure_time["title"] == "standup"
+    assert task_pure_time["due_date"].endswith("T10:00")
+
+    task_noon = _extract_task_meta(
+        "- [ ] lunch @due: noon",
+        "lunch @due: noon",
+        "",
+        5,
+    )
+    assert task_noon["title"] == "lunch"
+    assert task_noon["due_date"].endswith("T12:00")
+
+    # Ambiguous 3-letter words must not be mangled into weekdays
+    ambiguous = _extract_task_meta(
+        "- [ ] sat on chair wed to the floor",
+        "sat on chair wed to the floor",
+        "",
+        6,
+    )
+    assert ambiguous["title"] == "sat on chair wed to the floor"
+    assert ambiguous["due_date"] is None
+
+    # Span-based stripping should only remove the matched token, not duplicate text in title
+    repeated = _extract_task_meta(
+        "- [ ] update due: 2026-12-30 notes about 2026-12-30",
+        "update due: 2026-12-30 notes about 2026-12-30",
+        "",
+        7,
+    )
+    assert repeated["due_date"] == "2026-12-30"
+    assert "2026-12-30" in repeated["title"]
+
+
 if __name__ == "__main__":
     test_task_pattern()
     test_due_date_pattern()
     test_tag_pattern()
     test_extract_task_meta()
+    test_extract_task_meta_preserves_natural_due_times()
     print("ALL TESTS PASSED")
+

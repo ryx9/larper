@@ -749,3 +749,287 @@ async def test_insert_tasks_does_not_requeue_todo_prefix_synced_task(tmp_path, m
 
     assert row["sync_status"] == "synced"
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_missing_project_marks_error_and_continues_syncing_other_tasks(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    monkeypatch.setattr(settings, "TODOIST_ENABLED", True)
+    monkeypatch.setattr(settings, "TODOIST_API_KEY", "test-token")
+    await init_db()
+
+    async with get_connection() as conn:
+        await conn.execute("""
+            INSERT INTO tasks (raw_text, title, is_done, todoist_project_name, sync_status)
+            VALUES ('- [ ] Missing proj task proj:"Ghost"', 'Missing proj task', 0, 'Ghost', 'local')
+        """)
+        await conn.execute("""
+            INSERT INTO tasks (raw_text, title, is_done, todoist_project_name, sync_status)
+            VALUES ('- [ ] Valid proj task proj:"Work"', 'Valid proj task', 0, 'Work', 'local')
+        """)
+        await conn.commit()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/projects"):
+            return httpx.Response(200, json={"results": [{"id": "p1", "name": "Work"}], "next_cursor": None})
+        if request.method == "GET":
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "POST" and request.url.path.endswith("/tasks"):
+            payload = json.loads(request.content)
+            assert payload["content"] == "Valid proj task"
+            assert payload["project_id"] == "p1"
+            return httpx.Response(200, json={"id": "ok-1", "project_id": "p1"})
+        return httpx.Response(404)
+
+    client = TodoistClient("test-token", transport=httpx.MockTransport(handler))
+    try:
+        await sync_once(client)
+    finally:
+        await client.close()
+
+    async with get_connection() as conn:
+        cursor = await conn.execute(
+            "SELECT title, sync_status, todolist_id FROM tasks ORDER BY id"
+        )
+        rows = await cursor.fetchall()
+        cursor = await conn.execute(
+            "SELECT status, error_msg FROM sync_log WHERE event_type='todoist_sync' ORDER BY id"
+        )
+        logs = await cursor.fetchall()
+
+    assert rows[0]["title"] == "Missing proj task"
+    assert rows[0]["sync_status"] == "error"
+    assert rows[1]["title"] == "Valid proj task"
+    assert rows[1]["sync_status"] == "synced"
+    assert rows[1]["todolist_id"] == "ok-1"
+    assert any(log["status"] == "error" and "Ghost" in (log["error_msg"] or "") for log in logs)
+
+
+@pytest.mark.asyncio
+async def test_sync_once_reconciles_due_and_timezone_and_emits_sync_event(tmp_path, monkeypatch):
+    import asyncio
+    from src.core.events import SyncEvent
+    from src.core.queue import ui_update_queue
+
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    monkeypatch.setattr(settings, "TODOIST_ENABLED", True)
+    monkeypatch.setattr(settings, "TODOIST_API_KEY", "test-token")
+    await init_db()
+
+    # Drain queue first
+    while not ui_update_queue.empty():
+        ui_update_queue.get_nowait()
+
+    note_path = tmp_path / "tasks.md"
+    raw = "- [ ] Demo @due 2026-12-25T10:00\n"
+    note_path.write_text(raw, encoding="utf-8")
+    note_id = await upsert_note(str(note_path), "tasks", "page", raw, "created")
+
+    async with get_connection() as conn:
+        await conn.execute(
+            """
+            INSERT INTO tasks (note_id, raw_text, title, is_done, due_date, sync_status)
+            VALUES (?, ?, 'Demo', 0, '2026-12-25T10:00', 'local')
+            """,
+            (note_id, raw.strip()),
+        )
+        await conn.commit()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/projects"):
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "GET":
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "POST" and request.url.path.endswith("/tasks"):
+            payload = json.loads(request.content)
+            assert payload["due_datetime"] == "2026-12-25T10:00:00"
+            return httpx.Response(
+                200,
+                json={
+                    "id": "canon-1",
+                    "due": {
+                        "datetime": "2026-12-25T10:00:00",
+                        "timezone": "UTC",
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    client = TodoistClient("test-token", transport=httpx.MockTransport(handler))
+    try:
+        await sync_once(client)
+    finally:
+        await client.close()
+
+    async with get_connection() as conn:
+        cursor = await conn.execute(
+            "SELECT todolist_id, due_date, todoist_due_timezone, sync_status FROM tasks"
+        )
+        row = await cursor.fetchone()
+
+    assert row["todolist_id"] == "canon-1"
+    assert row["due_date"] == "2026-12-25T10:00:00"
+    assert row["todoist_due_timezone"] == "UTC"
+    assert row["sync_status"] == "synced"
+
+    emitted = []
+    while not ui_update_queue.empty():
+        emitted.append(await asyncio.wait_for(ui_update_queue.get(), timeout=0.1))
+    assert any(isinstance(ev, SyncEvent) for ev in emitted)
+
+
+@pytest.mark.asyncio
+async def test_sync_once_serializes_concurrent_calls(tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    monkeypatch.setattr(settings, "TODOIST_ENABLED", True)
+    monkeypatch.setattr(settings, "TODOIST_API_KEY", "test-token")
+    await init_db()
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, max_in_flight
+        if request.method == "GET" and request.url.path.endswith("/projects"):
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            await asyncio.sleep(0.03)
+            in_flight -= 1
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "GET":
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        return httpx.Response(404)
+
+    client = TodoistClient("test-token", transport=httpx.MockTransport(handler))
+    try:
+        await asyncio.gather(sync_once(client), sync_once(client))
+    finally:
+        await client.close()
+
+    assert max_in_flight == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_once_pushes_completion_when_remote_missing_from_active_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    monkeypatch.setattr(settings, "TODOIST_ENABLED", True)
+    monkeypatch.setattr(settings, "TODOIST_API_KEY", "test-token")
+    await init_db()
+
+    async with get_connection() as conn:
+        await conn.execute("""
+            INSERT INTO tasks (raw_text, title, is_done, todolist_id, sync_status)
+            VALUES ('- [x] Done offline', 'Done offline', 1, 'gone-1', 'local')
+        """)
+        await conn.commit()
+
+    calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.method == "GET" and request.url.path.endswith("/projects"):
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "GET":
+            return httpx.Response(200, json={"results": [], "next_cursor": None})
+        if request.method == "POST" and request.url.path.endswith("/gone-1"):
+            return httpx.Response(200, json={"id": "gone-1"})
+        if request.method == "POST" and request.url.path.endswith("/gone-1/close"):
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    client = TodoistClient("test-token", transport=httpx.MockTransport(handler))
+    try:
+        await sync_once(client)
+    finally:
+        await client.close()
+
+    assert any(method == "POST" and path.endswith("/gone-1/close") for method, path in calls)
+    async with get_connection() as conn:
+        cursor = await conn.execute("SELECT sync_status FROM tasks WHERE todolist_id='gone-1'")
+        assert (await cursor.fetchone())["sync_status"] == "synced"
+
+
+def test_add_todoist_marker_ignores_non_task_lines(tmp_path):
+    from src.ingestion.sync_worker import _add_todoist_marker
+
+    note_path = tmp_path / "doc.md"
+    original = "# Deploy service\nNotes about Deploy service\n- [ ] Deploy service\n"
+    note_path.write_text(original, encoding="utf-8")
+
+    _add_todoist_marker(str(note_path), "- [ ] Deploy service", "Deploy service", "td-42")
+    lines = note_path.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "# Deploy service"
+    assert lines[1] == "Notes about Deploy service"
+    assert lines[2] == "- [ ] Deploy service <!-- todoist:td-42 -->"
+
+    # When only prose/headings match the title, nothing is modified
+    prose_only = "# Standup\nStandup went well.\n"
+    prose_path = tmp_path / "prose.md"
+    prose_path.write_text(prose_only, encoding="utf-8")
+    _add_todoist_marker(str(prose_path), "Standup", "Standup", "td-99")
+    assert prose_path.read_text(encoding="utf-8") == prose_only
+
+
+def test_format_markdown_task_preserves_recurrence():
+    from src.ingestion.sync_worker import _format_markdown_task
+
+    formatted = _format_markdown_task(
+        title="Water plants",
+        is_done=0,
+        labels=["home"],
+        priority=3,
+        due_date="2026-12-25T09:00:00",
+        project_name="Personal",
+        todoist_id="rec-1",
+        recurrence="every week",
+    )
+    assert "every week" in formatted
+    assert "<!-- todoist:rec-1 -->" in formatted
+    _, _, parsed, _, _ = parse_markdown(Path("tasks.md"), formatted + "\n")
+    assert parsed[0]["recurrence"] == "every week"
+
+
+@pytest.mark.asyncio
+async def test_insert_tasks_treats_equivalent_due_formats_as_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ACTIVE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings, "DB_PATH", "notes.db")
+    await init_db()
+
+    note_path = tmp_path / "tasks.md"
+    markdown = "- [ ] Call mom @due 2026-12-25T10:00 <!-- todoist:eq-1 -->\n"
+    note_path.write_text(markdown, encoding="utf-8")
+    note_id = await upsert_note(str(note_path), "tasks", "page", markdown, "created")
+
+    _, _, parsed, _, _ = parse_markdown(note_path, markdown)
+    parsed[0]["block_id"] = None
+
+    async with get_connection() as conn:
+        await conn.execute(
+            """
+            INSERT INTO tasks
+                (note_id, raw_text, title, is_done, due_date, todolist_id, sync_status)
+            VALUES (?, ?, 'Call mom', 0, '2026-12-25T10:00:00', 'eq-1', 'synced')
+            """,
+            (note_id, parsed[0]["raw_text"]),
+        )
+        await conn.commit()
+
+    calls = []
+    monkeypatch.setattr("src.ingestion.sync_worker.trigger_sync", lambda: calls.append(True))
+
+    await insert_tasks(note_id, parsed)
+
+    async with get_connection() as conn:
+        cursor = await conn.execute(
+            "SELECT sync_status FROM tasks WHERE todolist_id='eq-1'"
+        )
+        row = await cursor.fetchone()
+
+    assert row["sync_status"] == "synced"
+    assert calls == []

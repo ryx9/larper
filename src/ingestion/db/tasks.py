@@ -10,7 +10,22 @@ def _normalized_raw_text(value: str | None) -> str:
     text = re.sub(r"^(?:[-*]\s+)?\[[xX]\]\s*", "DONE: ", text)
     text = re.sub(r"^(?:[-*]\s+)?todo\s*:\s*", "TODO: ", text, flags=re.IGNORECASE)
     text = re.sub(r"^(?:[-*]\s+)?done\s*:\s*", "DONE: ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip()
     return text
+
+
+def _due_equivalent(a: str | None, b: str | None) -> bool:
+    if a == b:
+        return True
+    if not a or not b:
+        return False
+    na = a.strip().replace(" ", "T", 1)
+    nb = b.strip().replace(" ", "T", 1)
+    if len(na) == 16 and na[10] == "T":
+        na = f"{na}:00"
+    if len(nb) == 16 and nb[10] == "T":
+        nb = f"{nb}:00"
+    return na == nb
 
 
 async def insert_tasks(note_id: int, tasks: list) -> None:
@@ -52,7 +67,7 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
             for row in existing_tasks:
                 if row['id'] in consumed_ids:
                     continue
-                if row['title'] == task_title and row['due_date'] == task_due:
+                if row['title'] == task_title and _due_equivalent(row['due_date'], task_due):
                     return row
 
             # 3. Same title among unconsumed rows
@@ -93,7 +108,7 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                     != _normalized_raw_text(task['raw_text']),
                     linked_row['title'] != title,
                     linked_row['is_done'] != task['is_done'],
-                    linked_row['due_date'] != task['due_date'],
+                    not _due_equivalent(linked_row['due_date'], task['due_date']),
                     linked_row['todoist_due_timezone'] != due_timezone,
                     linked_row['priority'] != task.get('priority'),
                     linked_row['tags'] != task.get('tags'),
@@ -135,7 +150,8 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
                 )
                 needs_sync = (
                     old['is_done'] != task['is_done']
-                    or old['due_date'] != task['due_date']
+                    or old['title'] != title
+                    or not _due_equivalent(old['due_date'], task['due_date'])
                     or old['todoist_due_timezone'] != due_timezone
                     or _normalized_raw_text(old['raw_text'])
                     != _normalized_raw_text(task['raw_text'])
@@ -158,12 +174,12 @@ async def insert_tasks(note_id: int, tasks: list) -> None:
 
                 await conn.execute("""
                     UPDATE tasks
-                    SET block_id=?, raw_text=?, is_done=?, due_date=?, todoist_due_timezone=?,
+                    SET block_id=?, raw_text=?, title=?, is_done=?, due_date=?, todoist_due_timezone=?,
                         priority=?, tags=?, recurrence=?, start_date=?,
                         todoist_project_name=?, sync_status=?, revision=?, updated_at=?
                     WHERE id=?
                 """, (
-                    task['block_id'], task['raw_text'], task['is_done'],
+                    task['block_id'], task['raw_text'], title, task['is_done'],
                     task['due_date'], due_timezone, task.get('priority'),
                     task.get('tags'), task.get('recurrence'),
                     task.get('start_date'), task.get('todoist_project_name'),

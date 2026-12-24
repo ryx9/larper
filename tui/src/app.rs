@@ -434,6 +434,7 @@ pub fn run(args: CliArgs) -> Result<(), String> {
     let init_deadline = Instant::now() + Duration::from_millis(20);
     let mut got_initial_snapshot = false;
     let mut pending_initial_events: Vec<AppEvent> = Vec::new();
+    let mut pending_initial_effects: Vec<AppEffect> = Vec::new();
     while let Some(rem) = init_deadline.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(rem) {
             Ok(AppEvent::Snapshot(snap)) => {
@@ -442,7 +443,7 @@ pub fn run(args: CliArgs) -> Result<(), String> {
                 break;
             }
             Ok(AppEvent::Bridge(bev)) => {
-                state.apply_bridge_event(bev);
+                pending_initial_effects.extend(state.apply_bridge_event(bev));
             }
             Ok(AppEvent::BridgeExited(_)) => {
                 state.bridge_ready = false;
@@ -462,6 +463,16 @@ pub fn run(args: CliArgs) -> Result<(), String> {
     }
     for pending in pending_initial_events {
         let _ = tx.send(pending);
+    }
+    if !pending_initial_effects.is_empty() {
+        process_effects(
+            pending_initial_effects,
+            &config,
+            &mut state,
+            bridge.as_mut(),
+            Some(&mut guard),
+            Some(&input_gate),
+        );
     }
 
     let mut last_refresh = Instant::now();
@@ -496,16 +507,7 @@ pub fn run(args: CliArgs) -> Result<(), String> {
                 last_refresh = Instant::now();
             }
             AppEvent::Bridge(bev) => {
-                let needs_reload = matches!(
-                    bev,
-                    BridgeEvent::VaultChanged { .. }
-                        | BridgeEvent::TaskApplied { ok: true, .. }
-                        | BridgeEvent::NoteApplied { ok: true, .. }
-                );
-                state.apply_bridge_event(bev);
-                if needs_reload {
-                    effects.push(AppEffect::ReloadVault);
-                }
+                effects.extend(state.apply_bridge_event(bev));
             }
             AppEvent::BridgeExited(_reason) => {
                 state.bridge_ready = false;
@@ -535,16 +537,7 @@ pub fn run(args: CliArgs) -> Result<(), String> {
                     last_refresh = Instant::now();
                 }
                 AppEvent::Bridge(bev) => {
-                    let needs_reload = matches!(
-                        bev,
-                        BridgeEvent::VaultChanged { .. }
-                            | BridgeEvent::TaskApplied { ok: true, .. }
-                            | BridgeEvent::NoteApplied { ok: true, .. }
-                    );
-                    state.apply_bridge_event(bev);
-                    if needs_reload {
-                        effects.push(AppEffect::ReloadVault);
-                    }
+                    effects.extend(state.apply_bridge_event(bev));
                 }
                 AppEvent::BridgeExited(_) => {
                     state.bridge_ready = false;

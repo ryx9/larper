@@ -14,3 +14,9 @@ class ParseEvent:
     raw_content: str
     note_type: str
     event_type: str
+
+
+@dataclass(slots=True)
+class SyncEvent:
+    path: Path | None = None
+    source: str = "todoist"

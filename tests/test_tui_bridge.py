@@ -155,3 +155,44 @@ async def test_bridge_background_agent_warmup_and_db_barrier(monkeypatch):
     assert db_ran
     assert captured[-1]["event"] == "agent_done"
     assert captured[-1]["reply"] == "warm:status"
+
+
+@pytest.mark.asyncio
+async def test_bridge_todoist_sync_op_and_sync_event_watch(monkeypatch):
+    import asyncio
+    from src.core.events import SyncEvent
+    from src.core.queue import ui_update_queue
+
+    captured: list[dict] = []
+    monkeypatch.setattr(bridge, "emit_event", lambda payload: captured.append(payload))
+    monkeypatch.setattr(settings, "TODOIST_ENABLED", True)
+    monkeypatch.setattr(settings, "TODOIST_API_KEY", "test-token")
+
+    sync_calls = []
+
+    async def fake_sync_once():
+        sync_calls.append(True)
+
+    monkeypatch.setattr("src.ingestion.sync_worker.sync_once", fake_sync_once)
+
+    rt = bridge.BridgeRuntime(start_agent=False)
+    assert await rt.handle_request({"op": "todoist_sync"}) is True
+    assert sync_calls == [True]
+    assert any(e["event"] == "status" and e["message"] == "todoist synced" for e in captured)
+    assert any(e["event"] == "vault_changed" and e["path"] is None for e in captured)
+
+    # _watch_ui_queue forwards pathless SyncEvent
+    captured.clear()
+    while not ui_update_queue.empty():
+        ui_update_queue.get_nowait()
+    watcher = asyncio.create_task(bridge._watch_ui_queue())
+    try:
+        await ui_update_queue.put(SyncEvent(path=None, source="todoist"))
+        await asyncio.sleep(0.05)
+    finally:
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+    assert captured == [{"event": "vault_changed", "path": None}]
+
