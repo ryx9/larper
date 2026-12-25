@@ -120,8 +120,8 @@ export default function NotesScreen() {
             <Text variant="display">Notes</Text>
             <Text variant="caption">
               {filteredNotes.length === notes.length
-                ? `${notes.length} offline Markdown notes`
-                : `${filteredNotes.length} of ${notes.length} notes matching`}
+                ? `${notes.length} notes`
+                : `${filteredNotes.length} of ${notes.length} notes`}
             </Text>
           </View>
           <View className="flex-row items-center gap-2">
@@ -140,7 +140,7 @@ export default function NotesScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search titles, Markdown content, #tags..."
+            placeholder="Search notes, #tags..."
             placeholderTextColor={palette.muted}
             className="flex-1 text-[14px] text-ink"
           />
@@ -217,15 +217,15 @@ export default function NotesScreen() {
           notes.length === 0 ? (
             <View className="items-center gap-2.5 rounded-2xl border border-border bg-surface px-4 py-8">
               <FileText size={24} color={palette.muted} />
-              <Text variant="h3">No cached notes yet</Text>
+              <Text variant="h3">No notes yet</Text>
               <Text variant="caption" className="text-center">
                 {isSyncing && syncStage
                   ? syncStage
                   : lastSyncError
                   ? `Last sync error: ${lastSyncError}`
                   : isConfigured
-                  ? "Tap Sync Now to download notes from your laptop, or run uv run main.py on your laptop."
-                  : "Pair with your laptop in Settings to download your Markdown vault."}
+                  ? "Tap Sync Now to pull notes from your laptop."
+                  : "Connect your laptop in Settings to sync notes."}
               </Text>
               <View className="mt-1 flex-row gap-2">
                 {isConfigured ? (
@@ -240,7 +240,7 @@ export default function NotesScreen() {
                   />
                 ) : null}
                 <Button
-                  label="Connection Settings"
+                  label="Settings"
                   variant="secondary"
                   size="sm"
                   onPress={() => router.push("/settings")}

@@ -58,7 +58,7 @@ export default function TabsLayout() {
           tabBarIcon: ({ focused }) => (
             <View
               style={{
-                backgroundColor: focused ? palette.amber : palette.amber,
+                backgroundColor: palette.amber,
                 shadowColor: "#000",
                 shadowOpacity: 0.25,
                 shadowRadius: 6,

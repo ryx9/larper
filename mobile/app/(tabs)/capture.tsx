@@ -76,7 +76,7 @@ export default function CaptureScreen() {
         });
         setNoteTitle("");
         setNoteContent("");
-        setFeedback("Saved offline & queued for sync");
+        setFeedback("Saved");
         setTimeout(() => setFeedback(null), 2500);
         router.push(`/note/${encodeURIComponent(localId)}`);
       } else {
@@ -94,7 +94,7 @@ export default function CaptureScreen() {
         });
         setTaskTitle("");
         setTaskTagsText("");
-        setFeedback("Task added locally & queued for sync");
+        setFeedback("Task added");
         setTimeout(() => setFeedback(null), 3000);
       }
     } catch (err) {
@@ -121,10 +121,7 @@ export default function CaptureScreen() {
           keyboardShouldPersistTaps="handled"
         >
           <View className="flex-row items-center justify-between">
-            <View>
-              <Text variant="display">Quick Capture</Text>
-              <Text variant="caption">Offline-first local write & sync outbox</Text>
-            </View>
+            <Text variant="display">Capture</Text>
             <ConnectionPill compact />
           </View>
 
@@ -142,7 +139,7 @@ export default function CaptureScreen() {
                   kind === "note" ? "text-white" : "text-secondary"
                 }`}
               >
-                Markdown Note
+                Note
               </Text>
             </Pressable>
             <Pressable
@@ -168,15 +165,15 @@ export default function CaptureScreen() {
             <Card className="gap-3.5">
               <View className="flex-row items-center gap-2">
                 <Text variant="label" className="mr-1">
-                  Folder
+                  Type
                 </Text>
                 <Chip
-                  label="pages/"
+                  label="Page"
                   selected={noteType === "page"}
                   onPress={() => setNoteType("page")}
                 />
                 <Chip
-                  label="journals/"
+                  label="Journal"
                   selected={noteType === "journal"}
                   onPress={() => setNoteType("journal")}
                 />
@@ -191,7 +188,7 @@ export default function CaptureScreen() {
 
               <View className="gap-1.5">
                 <View className="flex-row items-center justify-between">
-                  <Text variant="label">Markdown Body</Text>
+                  <Text variant="label">Body</Text>
                   <View className="flex-row gap-1.5">
                     <Chip label="# Heading" onPress={() => appendSnippet("## ")} />
                     <Chip label="- [ ] Task" onPress={() => appendSnippet("- [ ] ")} />
@@ -210,7 +207,7 @@ export default function CaptureScreen() {
               </View>
 
               <Button
-                label="Save Note Locally & Sync"
+                label="Save note"
                 variant="primary"
                 size="lg"
                 loading={saving}
@@ -325,10 +322,8 @@ export default function CaptureScreen() {
                 </View>
               </View>
 
-              {feedback ? <Badge label={feedback} variant="sage" /> : null}
-
               <Button
-                label="Create Task Locally & Sync"
+                label="Add task"
                 variant="primary"
                 size="lg"
                 loading={saving}

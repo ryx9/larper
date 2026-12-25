@@ -18,7 +18,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status: number,
-    public readonly body?: unknown
+    public readonly body?: unknown,
+    public readonly retryAfterMs?: number
   ) {
     super(message);
     this.name = "ApiError";
@@ -30,6 +31,20 @@ export class NetworkError extends Error {
     super(message);
     this.name = "NetworkError";
   }
+}
+
+function parseRetryAfterMs(header: string | null | undefined): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(5 * 60 * 1000, Math.round(seconds * 1000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(5 * 60 * 1000, Math.max(0, dateMs - Date.now()));
+  }
+  return undefined;
 }
 
 export interface ApiClientConfig {
@@ -70,6 +85,7 @@ export class LarperApiClient {
       method?: string;
       body?: unknown;
       timeoutMs?: number;
+      signal?: AbortSignal;
     }
   ): Promise<T> {
     if (!this.baseUrl) {
@@ -80,6 +96,20 @@ export class LarperApiClient {
     const controller = new AbortController();
     let timedOut = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const externalSignal = options?.signal;
+    const onExternalAbort = () => {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors on non-standard fetch shims
+      }
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        throw new NetworkError("Request aborted");
+      }
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => {
@@ -123,7 +153,9 @@ export class LarperApiClient {
       const isAbort =
         timedOut || (err instanceof Error && err.name === "AbortError");
       const msg = isAbort
-        ? "Request timed out reaching laptop over Tailscale"
+        ? externalSignal?.aborted
+          ? "Request aborted"
+          : "Request timed out reaching laptop over Tailscale"
         : err instanceof Error
         ? err.message
         : "Network request failed";
@@ -131,6 +163,9 @@ export class LarperApiClient {
     } finally {
       if (timeoutId !== null) {
         clearTimeout(timeoutId);
+      }
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
       }
     }
 
@@ -148,7 +183,8 @@ export class LarperApiClient {
         typeof parsed === "object" && parsed !== null && "detail" in parsed
           ? String((parsed as { detail: unknown }).detail)
           : `HTTP ${response.status}`;
-      throw new ApiError(detail, response.status, parsed);
+      const retryAfterMs = parseRetryAfterMs(response.headers?.get?.("retry-after"));
+      throw new ApiError(detail, response.status, parsed, retryAfterMs);
     }
 
     return parsed as T;
@@ -165,6 +201,7 @@ export class LarperApiClient {
     limit?: number;
     offset?: number;
     include_content?: boolean;
+    signal?: AbortSignal;
   }): Promise<NoteSummary[]> {
     const qs = new URLSearchParams();
     if (params?.tag) qs.set("tag", params.tag);
@@ -173,7 +210,10 @@ export class LarperApiClient {
     qs.set("limit", String(params?.limit ?? 300));
     if (params?.offset) qs.set("offset", String(params.offset));
     if (params?.include_content) qs.set("include_content", "true");
-    return this.request<NoteSummary[]>(`/api/notes?${qs.toString()}`, { timeoutMs: 30_000 });
+    return this.request<NoteSummary[]>(`/api/notes?${qs.toString()}`, {
+      timeoutMs: 30_000,
+      signal: params?.signal,
+    });
   }
 
   async listTokens(): Promise<import("@/types/api").ApiTokenSummary[]> {
@@ -214,6 +254,7 @@ export class LarperApiClient {
     q?: string;
     limit?: number;
     offset?: number;
+    signal?: AbortSignal;
   }): Promise<TaskItem[]> {
     const qs = new URLSearchParams();
     qs.set("status", params?.status ?? "all");
@@ -223,7 +264,10 @@ export class LarperApiClient {
     if (params?.q) qs.set("q", params.q);
     qs.set("limit", String(params?.limit ?? 400));
     if (params?.offset) qs.set("offset", String(params.offset));
-    return this.request<TaskItem[]>(`/api/tasks?${qs.toString()}`, { timeoutMs: 30_000 });
+    return this.request<TaskItem[]>(`/api/tasks?${qs.toString()}`, {
+      timeoutMs: 30_000,
+      signal: params?.signal,
+    });
   }
 
   async search(params: {
@@ -256,15 +300,21 @@ export class LarperApiClient {
     });
   }
 
-  async syncOperations(operations: SyncOpWireInput[]): Promise<SyncOperationsResponse> {
+  async syncOperations(
+    operations: SyncOpWireInput[],
+    options?: { signal?: AbortSignal }
+  ): Promise<SyncOperationsResponse> {
     return this.request<SyncOperationsResponse>("/api/sync/operations", {
       method: "POST",
       body: { operations },
       timeoutMs: 25_000,
+      signal: options?.signal,
     });
   }
 
-  async getSyncStatus(): Promise<SyncStatusResponse> {
-    return this.request<SyncStatusResponse>("/api/sync/status");
+  async getSyncStatus(options?: { signal?: AbortSignal }): Promise<SyncStatusResponse> {
+    return this.request<SyncStatusResponse>("/api/sync/status", {
+      signal: options?.signal,
+    });
   }
 }

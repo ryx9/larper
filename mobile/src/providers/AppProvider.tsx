@@ -33,7 +33,7 @@ import type {
   TaskPriority,
 } from "@/types/api";
 import {
-  consumePendingWidgetToggles,
+  consumePendingWidgetActions,
   fetchAndroidSystemPalette,
   pushWidgetSnapshotToAndroid,
 } from "@/widgets/nativeBridge";
@@ -282,6 +282,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const syncEngineRef = useRef<SyncEngine | null>(syncEngine);
   syncEngineRef.current = syncEngine;
 
+  const pushDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const drainPendingWidgetActions = useCallback(async () => {
+    const repo = repoRef.current;
+    if (!repo) return { mutated: false, forcePull: false };
+    const actions = await consumePendingWidgetActions();
+    if (actions.length === 0) return { mutated: false, forcePull: false };
+
+    let mutated = false;
+    let forcePull = false;
+    for (const action of actions) {
+      try {
+        if (action.type === "toggle") {
+          await repo.toggleTaskCompleteOffline(action.localId);
+          mutated = true;
+        } else if (action.type === "snooze_today") {
+          await repo.rescheduleTaskTodayOffline(action.localId);
+          mutated = true;
+        } else if (action.type === "sync_now") {
+          forcePull = true;
+        }
+      } catch {
+        // Task might no longer exist locally
+      }
+    }
+    return { mutated, forcePull };
+  }, []);
+
   const triggerSync = useCallback(
     async (options?: {
       ignoreBackoff?: boolean;
@@ -292,16 +320,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const engine = syncEngineRef.current;
       if (!engine) return null;
 
+      if (pushDebounceRef.current) {
+        clearTimeout(pushDebounceRef.current);
+        pushDebounceRef.current = null;
+      }
+
       const isSilent = Boolean(options?.silent);
       if (!isSilent) {
         setIsSyncing(true);
         setSyncStage("Starting sync...");
       }
       try {
+        const widgetResult = await drainPendingWidgetActions();
         const res = await engine.syncAll({
-          ignoreBackoff: options?.ignoreBackoff,
+          ignoreBackoff: options?.ignoreBackoff ?? widgetResult.forcePull,
           pullRemote: options?.pullRemote,
-          forcePull: options?.forcePull,
+          forcePull: options?.forcePull || widgetResult.forcePull,
         });
         if (res.skippedReason === "offline" || res.error) {
           setIsServerReachable(false);
@@ -310,6 +344,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         const hasDataChanges =
+          widgetResult.mutated ||
           res.pushed > 0 ||
           res.conflicts > 0 ||
           res.rejected > 0 ||
@@ -344,28 +379,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [refreshLocalState, refreshSyncStatusOnly]
+    [drainPendingWidgetActions, refreshLocalState, refreshSyncStatusOnly]
   );
 
-  const processNativeWidgetToggles = useCallback(async () => {
-    const repo = repoRef.current;
-    if (!repo) return false;
-    const pendingIds = await consumePendingWidgetToggles();
-    if (pendingIds.length === 0) return false;
-
-    for (const localId of pendingIds) {
-      try {
-        await repo.toggleTaskCompleteOffline(localId);
-      } catch {
-        // Task might no longer exist locally
-      }
+  const schedulePushSync = useCallback(() => {
+    if (pushDebounceRef.current) {
+      clearTimeout(pushDebounceRef.current);
     }
-    await refreshLocalState();
-    if (clientRef.current) {
+    pushDebounceRef.current = setTimeout(() => {
+      pushDebounceRef.current = null;
       void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+    }, 350);
+  }, [triggerSync]);
+
+  useEffect(() => {
+    return () => {
+      if (pushDebounceRef.current) {
+        clearTimeout(pushDebounceRef.current);
+        pushDebounceRef.current = null;
+      }
+    };
+  }, []);
+
+  const processNativeWidgetToggles = useCallback(async () => {
+    const result = await drainPendingWidgetActions();
+    if (!result.mutated && !result.forcePull) return false;
+    if (result.mutated) {
+      await refreshLocalState();
+    }
+    if (clientRef.current) {
+      void triggerSync({
+        ignoreBackoff: true,
+        pullRemote: result.forcePull,
+        forcePull: result.forcePull,
+        silent: true,
+      });
     }
     return true;
-  }, [refreshLocalState, triggerSync]);
+  }, [drainPendingWidgetActions, refreshLocalState, triggerSync]);
 
   const refreshSystemDynamicPalette = useCallback(async () => {
     const pal = await fetchAndroidSystemPalette();
@@ -437,7 +488,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     void (async () => {
       try {
-        const snap = await buildWidgetSnapshot(repository, widgetConfigs, themeMode);
+        const snap = await buildWidgetSnapshot(repository, widgetConfigs, themeMode, {
+          lastSyncAt,
+          isOnline: isNetworkConnected && (isServerReachable || !settings.serverUrl),
+        });
         if (!active) return;
         setWidgetSnapshot(snap);
         await pushWidgetSnapshotToAndroid(snap);
@@ -448,7 +502,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [ready, repository, widgetConfigs, themeMode, dataVersion]);
+  }, [
+    ready,
+    repository,
+    widgetConfigs,
+    themeMode,
+    dataVersion,
+    lastSyncAt,
+    isNetworkConnected,
+    isServerReachable,
+    settings.serverUrl,
+  ]);
 
   // Trigger initial sync once ready & configured
   useEffect(() => {
@@ -521,7 +585,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Background retry timer for operations waiting on backoff
   useEffect(() => {
-    if (!ready || !settings.serverUrl) return;
+    if (!ready || !settings.serverUrl || !isNetworkConnected) return;
     const hasRetryPending = outbox.some((op) => op.status === "retry_wait" || op.status === "pending");
     if (!hasRetryPending) return;
 
@@ -533,7 +597,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     }, 5_000);
     return () => clearInterval(timer);
-  }, [ready, settings.serverUrl, outbox, triggerSync]);
+  }, [ready, settings.serverUrl, isNetworkConnected, outbox, triggerSync]);
 
   const setThemeMode = useCallback(async (mode: ThemeMode) => {
     setThemeModeState(mode);
@@ -662,12 +726,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!nextSettings.apiToken) {
         return {
           ok: false,
-          message: `Saved URL ${parsed.serverUrl}. Run ./scripts/start_tailscale_serve.sh on your laptop and scan the QR with token.`,
+          message: `Saved ${parsed.serverUrl}. Scan a pairing QR that includes an access token.`,
         };
       }
       return {
         ok: false,
-        message: `Saved pairing credentials for ${parsed.serverUrl}: ${result.message}`,
+        message: `Saved pairing for ${parsed.serverUrl}: ${result.message}`,
       };
     },
     [updateConnectionSettings]
@@ -679,10 +743,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       const { note } = await repo.createNoteOffline(input);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+      schedulePushSync();
       return note.local_id;
     },
-    [refreshLocalState, triggerSync]
+    [refreshLocalState, schedulePushSync]
   );
 
   const updateNote = useCallback(
@@ -694,9 +758,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.updateNoteOffline(idOrLocalId, input);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+      schedulePushSync();
     },
-    [refreshLocalState, triggerSync]
+    [refreshLocalState, schedulePushSync]
   );
 
   const deleteNote = useCallback(
@@ -705,9 +769,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.deleteNoteOffline(idOrLocalId);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+      schedulePushSync();
     },
-    [refreshLocalState, triggerSync]
+    [refreshLocalState, schedulePushSync]
   );
 
   const markNoteOpened = useCallback(
@@ -735,10 +799,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       const { task } = await repo.createTaskOffline(input);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+      schedulePushSync();
       return task.local_id;
     },
-    [refreshLocalState, triggerSync]
+    [refreshLocalState, schedulePushSync]
   );
 
   const updateTask = useCallback(
@@ -757,9 +821,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.updateTaskOffline(idOrLocalId, updates);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+      schedulePushSync();
     },
-    [refreshLocalState, triggerSync]
+    [refreshLocalState, schedulePushSync]
   );
 
   const toggleTaskComplete = useCallback(
@@ -768,9 +832,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.toggleTaskCompleteOffline(idOrLocalId, explicitDone);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+      schedulePushSync();
     },
-    [refreshLocalState, triggerSync]
+    [refreshLocalState, schedulePushSync]
   );
 
   const deleteTask = useCallback(
@@ -779,9 +843,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!repo) throw new Error("Database not initialized");
       await repo.deleteTaskOffline(idOrLocalId);
       await refreshLocalState();
-      void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
+      schedulePushSync();
     },
-    [refreshLocalState, triggerSync]
+    [refreshLocalState, schedulePushSync]
   );
 
   const resolveConflictKeepMine = useCallback(

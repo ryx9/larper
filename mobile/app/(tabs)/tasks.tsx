@@ -324,7 +324,7 @@ export default function TasksScreen() {
               <View className="flex-row items-center justify-between">
                 <View className="flex-row items-center gap-2">
                   <Text variant="label">
-                    {formatReadableIsoDay(selectedDay)} ({selectedDay})
+                    {formatReadableIsoDay(selectedDay)}
                   </Text>
                   <Badge label={String(selectedDayTasks.length)} variant="sage" />
                 </View>
@@ -443,7 +443,7 @@ export default function TasksScreen() {
                 allTasks.length === 0 ? (
                   <View className="items-center gap-2 rounded-2xl border border-border bg-surface px-4 py-8">
                     <CheckCircle2 size={24} color={palette.sage} />
-                    <Text variant="h3">No cached tasks yet</Text>
+                    <Text variant="h3">No tasks yet</Text>
                     <Text variant="caption" className="text-center">
                       {isSyncing && syncStage
                         ? syncStage
@@ -451,7 +451,7 @@ export default function TasksScreen() {
                         ? `Last sync error: ${lastSyncError}`
                         : isConfigured
                         ? "Tap Sync Now to download tasks from your laptop."
-                        : "Pair with your laptop in Settings to sync tasks."}
+                        : "Connect your laptop in Settings to sync tasks."}
                     </Text>
                     {isConfigured ? (
                       <Button
@@ -465,7 +465,7 @@ export default function TasksScreen() {
                       />
                     ) : (
                       <Button
-                        label="Connection Settings"
+                        label="Settings"
                         variant="secondary"
                         size="sm"
                         onPress={() => router.push("/settings")}

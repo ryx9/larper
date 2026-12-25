@@ -206,9 +206,7 @@ export default function SearchScreen() {
         <View className="flex-row items-center justify-between">
           <View>
             <Text variant="display">Search</Text>
-            <Text variant="caption">
-              Hybrid FAISS + BM25 + Graph & offline full-text search
-            </Text>
+            <Text variant="caption">Notes, tasks, and #tags</Text>
           </View>
           <ConnectionPill compact />
         </View>
@@ -223,10 +221,8 @@ export default function SearchScreen() {
               <Sparkles size={18} color="#FFFFFF" />
             </View>
             <View className="flex-1">
-              <Text className="font-semibold text-ink">Ask Knowledge Base (RAG)</Text>
-              <Text variant="caption">
-                Ask questions grounded in your laptop notes
-              </Text>
+              <Text className="font-semibold text-ink">Ask your notes</Text>
+              <Text variant="caption">Get answers with source links</Text>
             </View>
           </View>
           <ArrowRight size={18} color={palette.sage} />
@@ -239,7 +235,7 @@ export default function SearchScreen() {
             value={rawQuery}
             onChangeText={setRawQuery}
             onSubmitEditing={() => void recordSearchTerm(rawQuery)}
-            placeholder="Search note titles, body text, tasks, #tags..."
+            placeholder="Search notes, tasks, #tags..."
             placeholderTextColor={palette.muted}
             returnKeyType="search"
             className="flex-1 text-[15px] text-ink"
@@ -343,8 +339,8 @@ export default function SearchScreen() {
             <CloudOff size={15} color={palette.amber} />
             <Text variant="caption" className="flex-1 text-secondary">
               {isConfigured
-                ? "Laptop unreachable — searching cached full-text notes locally."
-                : "Offline full-text mode — pair your laptop for FAISS & semantic search."}
+                ? "Laptop offline — showing local results."
+                : "Showing local results. Connect your laptop for semantic search."}
             </Text>
           </View>
         ) : null}
@@ -396,8 +392,7 @@ export default function SearchScreen() {
             <Card className="items-center py-8">
               <SearchIcon size={24} color={palette.muted} />
               <Text variant="secondary" className="mt-2 text-center">
-                Search across full note contents, titles, tags, and tasks locally — or
-                use hybrid semantic search when connected to your laptop.
+                Search notes, tasks, and tags offline, or semantically when connected.
               </Text>
             </Card>
           </View>

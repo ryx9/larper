@@ -5,6 +5,7 @@ import {
   formatDueLabel,
   isDateOverdue,
   slugifyFilename,
+  todayIsoDate,
 } from "@/lib/markdown";
 import { generateUuid } from "@/lib/uuid";
 import type {
@@ -828,6 +829,21 @@ export class LarperRepository {
     return this.updateTaskOffline(existing.local_id, { is_done: nextDone }, "COMPLETE_TASK");
   }
 
+  async rescheduleTaskTodayOffline(
+    idOrLocalId: string | number
+  ): Promise<{ task: LocalTask; operation: OutboxOperation }> {
+    const existing = await this.getTaskById(idOrLocalId);
+    if (!existing) {
+      throw new Error(`Task not found: ${idOrLocalId}`);
+    }
+    const timeSuffix =
+      existing.due_date && existing.due_date.length > 10
+        ? existing.due_date.slice(10)
+        : "";
+    const nextDue = `${todayIsoDate()}${timeSuffix}`;
+    return this.updateTaskOffline(existing.local_id, { due_date: nextDue }, "UPDATE_TASK");
+  }
+
   async deleteTaskOffline(idOrLocalId: string | number): Promise<void> {
     const existing = await this.getTaskById(idOrLocalId);
     if (!existing) return;
@@ -1126,10 +1142,24 @@ export class LarperRepository {
       await tx.runAsync(`DELETE FROM outbox_operations WHERE operation_id = ?`, [
         op.operation_id,
       ]);
+      const remaining = await tx.getFirstAsync<{ pending_cnt: number; conflict_cnt: number }>(
+        `SELECT
+           SUM(CASE WHEN status != 'conflict' THEN 1 ELSE 0 END) AS pending_cnt,
+           SUM(CASE WHEN status = 'conflict' THEN 1 ELSE 0 END) AS conflict_cnt
+         FROM outbox_operations
+         WHERE entity_local_id = ?`,
+        [op.entity_local_id]
+      );
+      const nextSyncStatus: EntitySyncState =
+        Number(remaining?.conflict_cnt ?? 0) > 0
+          ? "conflict"
+          : Number(remaining?.pending_cnt ?? 0) > 0
+          ? "pending"
+          : "synced";
       const table = op.entity_type === "note" ? "notes_cache" : "tasks_cache";
       await tx.runAsync(
-        `UPDATE ${table} SET sync_status = 'synced' WHERE local_id = ?`,
-        [op.entity_local_id]
+        `UPDATE ${table} SET sync_status = ? WHERE local_id = ?`,
+        [nextSyncStatus, op.entity_local_id]
       );
       await this.setSyncMetadata("last_sync_error", error, tx);
     });

@@ -35,7 +35,7 @@ export function ConnectionPill({ compact = false }: { compact?: boolean }) {
     textClass = "text-sage";
     icon = <ActivityIndicator size="small" color={palette.sage} />;
   } else if (!isConfigured) {
-    label = "Setup Laptop";
+    label = "Connect";
     bgClass = "bg-amber-soft border-amber/40";
     textClass = "text-amber";
     icon = <CloudOff size={13} color={palette.amber} />;
@@ -45,7 +45,7 @@ export function ConnectionPill({ compact = false }: { compact?: boolean }) {
     textClass = "text-amber";
     icon = <RefreshCw size={13} color={palette.amber} />;
   } else if (isServerReachable) {
-    label = compact ? "Laptop" : "Laptop Online";
+    label = "Connected";
     bgClass = "bg-sage-soft border-sage/40";
     textClass = "text-sage";
     icon = <ShieldCheck size={13} color={palette.sage} />;

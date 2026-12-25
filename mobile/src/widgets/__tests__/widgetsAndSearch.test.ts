@@ -11,6 +11,7 @@ import {
   DEFAULT_WIDGET_CONFIGS,
   loadWidgetConfigs,
   saveWidgetConfigs,
+  selectTasksForWidget,
 } from "@/widgets/store";
 import { resolveWidgetPalette, type SystemDynamicPalette } from "@/widgets/types";
 
@@ -183,6 +184,100 @@ describe("Widget palette resolution & snapshot builder", () => {
     expect(snapshot.tasks[0]?.title).toContain("Ship widget build");
     expect(snapshot.pinnedNote?.title).toBe("Pinned Recipe");
     expect(snapshot.pinnedNote?.tags).toContain("cozy");
+
+    db.close();
+  });
+
+  it("migrates legacy widget_configs_v1 missing stats and populates extended snapshot fields", async () => {
+    const db = new NodeSqliteAdapter(createTempDbPath());
+    const repo = new LarperRepository(db);
+
+    // Simulate an older persisted config without `stats` or new boolean flags
+    await repo.setSyncMetadata(
+      "widget_configs_v1",
+      JSON.stringify({
+        tasks: {
+          title: "Legacy Tasks",
+          colorMode: "preset",
+          presetId: "matcha",
+          customAccent: "#4E8F6E",
+          cornerStyle: "rounded",
+          mascot: "none",
+          showDate: true,
+          filter: "today_overdue",
+          filterTag: "",
+          maxItems: 4,
+          showProgress: true,
+          showDoneCount: true,
+          showTags: true,
+        },
+      })
+    );
+
+    const migrated = await loadWidgetConfigs(repo);
+    expect(migrated.tasks.title).toBe("Legacy Tasks");
+    expect(migrated.tasks.showPriority).toBe(true);
+    expect(migrated.tasks.showSnooze).toBe(true);
+    expect(migrated.tasks.showFilterCycle).toBe(true);
+    expect(migrated.tasks.showSyncButton).toBe(true);
+    expect(migrated.note.showPager).toBe(true);
+    expect(migrated.stats.title).toBe("Pulse");
+
+    const { note: n1 } = await repo.createNoteOffline({
+      title: "Regular Note",
+      content: "Just a note",
+    });
+    const { note: n2 } = await repo.createNoteOffline({
+      title: "Pinned First",
+      content: "Pinned content",
+    });
+    await repo.createTaskOffline({
+      title: "Overdue item",
+      dueDate: "2020-01-01",
+      priority: "low",
+      tags: ["ops"],
+    });
+    await repo.createTaskOffline({
+      title: "High priority item",
+      dueDate: "2099-01-01",
+      priority: "high",
+      tags: ["dev"],
+    });
+
+    const configs = {
+      ...migrated,
+      note: {
+        ...migrated.note,
+        mode: "pinned" as const,
+        pinnedNoteLocalId: n2.local_id,
+      },
+    };
+    const snapshot = await buildWidgetSnapshot(repo, configs, "dark", {
+      lastSyncAt: "2026-12-25T06:00:00.000Z",
+      isOnline: true,
+    });
+
+    expect(snapshot.todayIso).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(snapshot.syncMeta).toEqual({
+      lastSyncAt: "2026-12-25T06:00:00.000Z",
+      isOnline: true,
+      pendingCount: 4,
+    });
+    expect(snapshot.allTasks?.length).toBe(2);
+    expect(snapshot.recentNotes?.length).toBe(2);
+    expect(snapshot.recentNotes?.[0]?.local_id).toBe(n2.local_id);
+    expect(snapshot.recentNotes?.[1]?.local_id).toBe(n1.local_id);
+
+    const tasks = await repo.listTasks({ status: "all" });
+    expect(
+      selectTasksForWidget(tasks, "overdue", "", snapshot.todayIso!, 8).map((t) => t.title)
+    ).toEqual(["Overdue item"]);
+    expect(
+      selectTasksForWidget(tasks, "high", "", snapshot.todayIso!, 8).map((t) => t.title)
+    ).toEqual(["High priority item"]);
+    expect(
+      selectTasksForWidget(tasks, "tag", "ops", snapshot.todayIso!, 8).map((t) => t.title)
+    ).toEqual(["Overdue item"]);
 
     db.close();
   });

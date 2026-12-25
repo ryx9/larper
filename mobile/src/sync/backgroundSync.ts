@@ -12,7 +12,7 @@ import { LarperRepository } from "@/db/repository";
 import { getMobileDatabase } from "@/db/storage";
 import { SyncEngine } from "@/sync/syncEngine";
 import {
-  consumePendingWidgetToggles,
+  consumePendingWidgetActions,
   pushWidgetSnapshotToAndroid,
 } from "@/widgets/nativeBridge";
 import { buildWidgetSnapshot, loadWidgetConfigs } from "@/widgets/store";
@@ -21,9 +21,11 @@ export const LARPER_BACKGROUND_SYNC_TASK = "larper-background-sync";
 
 export async function runHeadlessBackgroundSync(): Promise<BackgroundTask.BackgroundTaskResult> {
   try {
+    let isOnline = true;
     try {
       const net = await Network.getNetworkStateAsync();
-      if (net.isConnected === false) {
+      isOnline = net.isConnected !== false;
+      if (!isOnline) {
         return BackgroundTask.BackgroundTaskResult.Success;
       }
     } catch {
@@ -38,10 +40,21 @@ export async function runHeadlessBackgroundSync(): Promise<BackgroundTask.Backgr
     const db = await getMobileDatabase();
     const repository = new LarperRepository(db);
 
-    const pendingWidgetIds = await consumePendingWidgetToggles();
-    for (const localId of pendingWidgetIds) {
+    const pendingActions = await consumePendingWidgetActions();
+    let mutatedFromWidget = false;
+    let forcePullFromWidget = false;
+
+    for (const action of pendingActions) {
       try {
-        await repository.toggleTaskCompleteOffline(localId);
+        if (action.type === "toggle") {
+          await repository.toggleTaskCompleteOffline(action.localId);
+          mutatedFromWidget = true;
+        } else if (action.type === "snooze_today") {
+          await repository.rescheduleTaskTodayOffline(action.localId);
+          mutatedFromWidget = true;
+        } else if (action.type === "sync_now") {
+          forcePullFromWidget = true;
+        }
       } catch {
         // Task might no longer exist locally
       }
@@ -66,24 +79,29 @@ export async function runHeadlessBackgroundSync(): Promise<BackgroundTask.Backgr
     });
 
     const summary = await engine.syncAll({
-      ignoreBackoff: false,
+      ignoreBackoff: forcePullFromWidget,
       pullRemote: true,
-      forcePull: false,
+      forcePull: forcePullFromWidget,
     });
 
     const hasDataChanges =
-      pendingWidgetIds.length > 0 ||
+      mutatedFromWidget ||
+      forcePullFromWidget ||
       summary.pushed > 0 ||
       summary.conflicts > 0 ||
+      summary.rejected > 0 ||
       summary.pulledNotes > 0 ||
       summary.pulledTasks > 0;
 
-    if (hasDataChanges) {
+    if (hasDataChanges || summary.syncedAt) {
       const [widgetConfigs, themeMode] = await Promise.all([
         loadWidgetConfigs(repository),
         loadThemePreference(),
       ]);
-      const snap = await buildWidgetSnapshot(repository, widgetConfigs, themeMode);
+      const snap = await buildWidgetSnapshot(repository, widgetConfigs, themeMode, {
+        lastSyncAt: summary.syncedAt,
+        isOnline: !summary.error && summary.skippedReason !== "offline",
+      });
       await pushWidgetSnapshotToAndroid(snap);
     }
 

@@ -163,7 +163,7 @@ export default function NoteDetailScreen() {
       if (match) {
         router.push(`/note/${encodeURIComponent(match.local_id)}`);
       } else {
-        Alert.alert("Note not cached", `Could not find "${target}" in local notes.`);
+        Alert.alert("Note not found", `Could not find "${target}" on this device.`);
       }
     } catch (err) {
       Alert.alert(
@@ -177,7 +177,7 @@ export default function NoteDetailScreen() {
     if (!note) return;
     Alert.alert(
       "Delete Note",
-      `Delete "${note.title}"? This will remove the file on your laptop when synced.`,
+      `Delete "${note.title}"? This also deletes it on your laptop when synced.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -214,7 +214,7 @@ export default function NoteDetailScreen() {
       <View className="flex-1 items-center justify-center bg-canvas px-6">
         <Text variant="h2">Note not found</Text>
         <Text variant="secondary" className="mt-1 text-center">
-          This note isn&apos;t available in the local cache yet.
+          This note isn&apos;t on this device yet.
         </Text>
       </View>
     );
@@ -347,7 +347,13 @@ export default function NoteDetailScreen() {
       >
         <View className="flex-row flex-wrap items-center gap-1.5">
           <Badge
-            label={note.sync_status === "synced" ? `Rev ${note.revision}` : note.sync_status}
+            label={
+              note.sync_status === "synced"
+                ? "Synced"
+                : note.sync_status === "pending"
+                ? "Pending"
+                : "Conflict"
+            }
             variant={
               note.sync_status === "pending"
                 ? "amber"
@@ -358,60 +364,6 @@ export default function NoteDetailScreen() {
           />
           <Badge label={note.file_path} variant="default" />
           <Text variant="caption">Updated {formatRelativeTime(note.updated_at)}</Text>
-        </View>
-
-        <View className="flex-row flex-wrap items-center gap-2">
-          <Button
-            label={isEditing ? (saving ? "Saving..." : "Save") : "Edit Note"}
-            variant={isEditing ? "primary" : "sage"}
-            size="sm"
-            loading={saving}
-            icon={
-              isEditing ? (
-                <Save size={14} color="#FFFFFF" />
-              ) : (
-                <Edit3 size={14} color="#FFFFFF" />
-              )
-            }
-            onPress={() => {
-              if (isEditing) {
-                void handleSave();
-              } else {
-                setDraftTitle(note.title);
-                setDraftContent(note.raw_content);
-                setIsEditing(true);
-              }
-            }}
-          />
-          {isEditing ? (
-            <Button
-              label="Cancel"
-              variant="secondary"
-              size="sm"
-              onPress={() => {
-                setDraftTitle(note.title);
-                setDraftContent(note.raw_content);
-                setIsEditing(false);
-              }}
-            />
-          ) : (
-            <>
-              <Button
-                label={showFind ? "Hide Find" : "Find"}
-                variant="secondary"
-                size="sm"
-                icon={<Search size={14} color={palette.ink} />}
-                onPress={() => setShowFind((v) => !v)}
-              />
-              <Button
-                label="Delete"
-                variant="danger"
-                size="sm"
-                icon={<Trash2 size={14} color="#FFFFFF" />}
-                onPress={handleDelete}
-              />
-            </>
-          )}
         </View>
 
         {isEditing ? (
@@ -433,7 +385,7 @@ export default function NoteDetailScreen() {
               className="min-h-[340px] rounded-2xl border border-border bg-surface p-4 font-mono text-[14px] leading-[21px] text-ink"
             />
             <Button
-              label="Save Changes & Queue Sync"
+              label="Save note"
               variant="primary"
               size="lg"
               loading={saving}

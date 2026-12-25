@@ -195,7 +195,13 @@ export default function TaskDetailScreen() {
               variant={task.is_done ? "ok" : task.is_overdue ? "danger" : "sage"}
             />
             <Badge
-              label={task.sync_status === "synced" ? `Rev ${task.revision}` : task.sync_status}
+              label={
+                task.sync_status === "synced"
+                  ? "Synced"
+                  : task.sync_status === "pending"
+                  ? "Pending"
+                  : "Conflict"
+              }
               variant={task.sync_status === "pending" ? "amber" : "default"}
             />
           </View>
@@ -306,7 +312,7 @@ export default function TaskDetailScreen() {
           </View>
 
           <Button
-            label="Save Task Changes"
+            label="Save task"
             variant="primary"
             size="lg"
             loading={saving}
@@ -334,14 +340,6 @@ export default function TaskDetailScreen() {
             </View>
           </Pressable>
         ) : null}
-
-        <Button
-          label="Delete Task"
-          variant="danger"
-          size="md"
-          icon={<Trash2 size={15} color="#FFFFFF" />}
-          onPress={handleDelete}
-        />
       </ScrollView>
     </KeyboardAvoidingView>
   );

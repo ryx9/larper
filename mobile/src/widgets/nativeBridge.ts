@@ -3,14 +3,17 @@ import { NativeModules, Platform } from "react-native";
 import type {
   SystemDynamicPalette,
   WidgetKind,
+  WidgetPendingAction,
   WidgetSyncSnapshot,
 } from "@/widgets/types";
 
 interface LarperWidgetNativeModule {
   syncWidgetSnapshot?: (snapshotJson: string) => Promise<boolean>;
   consumePendingToggles?: () => Promise<string>;
+  consumePendingActions?: () => Promise<string>;
   getSystemDynamicPalette?: () => Promise<SystemDynamicPalette | null>;
   requestPinWidget?: (kind: WidgetKind) => Promise<boolean>;
+  refreshAllWidgets?: () => Promise<boolean>;
 }
 
 function getNativeModule(): LarperWidgetNativeModule | null {
@@ -53,6 +56,43 @@ export async function consumePendingWidgetToggles(): Promise<string[]> {
   }
 }
 
+export async function consumePendingWidgetActions(): Promise<WidgetPendingAction[]> {
+  const mod = getNativeModule();
+  if (!mod) return [];
+
+  const actions: WidgetPendingAction[] = [];
+  if (typeof mod.consumePendingActions === "function") {
+    try {
+      const raw = await mod.consumePendingActions();
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          const ts = typeof rec.ts === "number" ? rec.ts : Date.now();
+          if (rec.type === "toggle" && typeof rec.localId === "string") {
+            actions.push({ type: "toggle", localId: rec.localId, ts });
+          } else if (rec.type === "snooze_today" && typeof rec.localId === "string") {
+            actions.push({ type: "snooze_today", localId: rec.localId, ts });
+          } else if (rec.type === "sync_now") {
+            actions.push({ type: "sync_now", ts });
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed action queue
+    }
+  }
+
+  // Fallback compatibility with legacy toggle-only queue
+  const legacyToggles = await consumePendingWidgetToggles();
+  for (const localId of legacyToggles) {
+    actions.push({ type: "toggle", localId, ts: Date.now() });
+  }
+
+  return actions;
+}
+
 export async function fetchAndroidSystemPalette(): Promise<SystemDynamicPalette | null> {
   const mod = getNativeModule();
   if (!mod || typeof mod.getSystemDynamicPalette !== "function") {
@@ -72,6 +112,18 @@ export async function requestPinAndroidWidget(kind: WidgetKind): Promise<boolean
   }
   try {
     return await mod.requestPinWidget(kind);
+  } catch {
+    return false;
+  }
+}
+
+export async function refreshAndroidWidgets(): Promise<boolean> {
+  const mod = getNativeModule();
+  if (!mod || typeof mod.refreshAllWidgets !== "function") {
+    return false;
+  }
+  try {
+    return await mod.refreshAllWidgets();
   } catch {
     return false;
   }

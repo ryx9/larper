@@ -119,14 +119,14 @@ export default function DashboardScreen() {
           content: trimmedBody || trimmedTitle,
           noteType: "page",
         });
-        setCaptureFeedback("Note saved locally & queued for laptop sync");
+        setCaptureFeedback("Saved");
       } else {
         await createTask({
           title: trimmedTitle || trimmedBody,
           dueDate: captureDueDate,
           priority: "medium",
         });
-        setCaptureFeedback("Task added locally & queued for laptop sync");
+        setCaptureFeedback("Task added");
       }
       setCaptureTitle("");
       setCaptureBody("");
@@ -134,7 +134,7 @@ export default function DashboardScreen() {
     } catch (err) {
       Alert.alert(
         "Could not save",
-        err instanceof Error ? err.message : "Failed to write to local database"
+        err instanceof Error ? err.message : "Failed to save"
       );
     } finally {
       setSavingCapture(false);
@@ -157,10 +157,7 @@ export default function DashboardScreen() {
       >
         {/* Header */}
         <View className="flex-row items-center justify-between">
-          <View>
-            <Text variant="display">LARPer</Text>
-            <Text variant="caption">Personal Knowledge Companion</Text>
-          </View>
+          <Text variant="display">LARPer</Text>
           <View className="flex-row items-center gap-2">
             <ConnectionPill compact />
             <Pressable
@@ -187,7 +184,7 @@ export default function DashboardScreen() {
         {initError ? (
           <Card className="border-danger/50 bg-danger-soft/40 gap-1">
             <Text variant="h3" className="text-danger">
-              Local Database Error
+              Storage Error
             </Text>
             <Text variant="caption">{initError}</Text>
           </Card>
@@ -201,15 +198,15 @@ export default function DashboardScreen() {
                 <QrCode size={20} color="#FFFFFF" />
               </View>
               <View className="flex-1">
-                <Text variant="h3">Pair with Your Laptop</Text>
+                <Text variant="h3">Connect laptop</Text>
                 <Text variant="caption">
-                  Run `./scripts/start_tailscale_serve.sh` on your laptop and scan the terminal QR
+                  Scan the pairing QR code from your laptop to sync notes and tasks.
                 </Text>
               </View>
             </View>
             <View className="flex-row gap-2">
               <Button
-                label="Scan Pairing QR"
+                label="Scan QR"
                 variant="sage"
                 size="sm"
                 className="flex-1"
@@ -217,7 +214,7 @@ export default function DashboardScreen() {
                 onPress={() => router.push("/settings?scan=1")}
               />
               <Button
-                label="Manual Setup"
+                label="Settings"
                 variant="secondary"
                 size="sm"
                 className="flex-1"
@@ -232,12 +229,12 @@ export default function DashboardScreen() {
           <ConflictBanner key={conflict.conflict_id} conflict={conflict} />
         ))}
 
-        {/* Widget 1: Today's Workload */}
+        {/* Widget 1: Today */}
         <Card>
           <CardHeader>
             <View className="flex-row items-center gap-2">
               <CheckCircle2 size={18} color={palette.sage} />
-              <Text variant="h2">Today&apos;s Workload</Text>
+              <Text variant="h2">Today</Text>
             </View>
             <View className="flex-row items-center gap-2">
               <Pressable
@@ -306,9 +303,7 @@ export default function DashboardScreen() {
                 onPress={() => router.push("/(tabs)/tasks")}
                 className="mt-1 flex-row items-center justify-center gap-1 rounded-xl border border-border bg-elevated py-2 active:opacity-80"
               >
-                <Text className="text-xs font-semibold text-sage">
-                  Open All Tasks & Calendar
-                </Text>
+                <Text className="text-xs font-semibold text-sage">All tasks</Text>
                 <ArrowRight size={13} color={palette.sage} />
               </Pressable>
             </View>
@@ -346,11 +341,7 @@ export default function DashboardScreen() {
             <TextInput
               value={captureTitle}
               onChangeText={setCaptureTitle}
-              placeholder={
-                captureKind === "note"
-                  ? "Note title..."
-                  : "Task title (e.g. Review Tailscale backup)..."
-              }
+              placeholder={captureKind === "note" ? "Note title..." : "Task title..."}
               placeholderTextColor={palette.muted}
               className="rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-[15px] text-ink"
             />
@@ -394,11 +385,11 @@ export default function DashboardScreen() {
                 {captureFeedback ? (
                   <Badge label={captureFeedback} variant="sage" />
                 ) : (
-                  <Text variant="caption">Saves instantly offline via SQLite</Text>
+                  <Text variant="caption">Saved on device</Text>
                 )}
               </View>
               <Button
-                label={captureKind === "note" ? "Save Note" : "Add Task"}
+                label={captureKind === "note" ? "Save note" : "Add task"}
                 variant="primary"
                 size="sm"
                 loading={savingCapture}
@@ -425,10 +416,10 @@ export default function DashboardScreen() {
           {recentNotes.length === 0 ? (
             <View className="items-center gap-2 py-4">
               <Text variant="secondary">
-                No cached notes yet. Connect to your laptop or capture a note above.
+                No notes yet. Connect your laptop or capture one above.
               </Text>
               <Button
-                label="Setup Laptop Connection"
+                label="Connect laptop"
                 variant="secondary"
                 size="sm"
                 onPress={() => router.push("/settings")}

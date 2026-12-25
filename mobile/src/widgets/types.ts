@@ -1,7 +1,7 @@
 import type { ThemeMode } from "@/theme/tokens";
 import { PALETTES } from "@/theme/tokens";
 
-export type WidgetKind = "tasks" | "capture" | "note";
+export type WidgetKind = "tasks" | "capture" | "note" | "stats";
 export type WidgetColorMode = "system" | "app" | "preset" | "custom";
 export type WidgetPresetId =
   | "matcha"
@@ -19,7 +19,13 @@ export type WidgetMascotId =
   | "cloud"
   | "none";
 export type WidgetDensity = "compact" | "cozy";
-export type TasksWidgetFilter = "today_overdue" | "active" | "high" | "tag";
+export type TasksWidgetFilter = "today_overdue" | "overdue" | "active" | "high" | "tag";
+export type WidgetPreviewSize = "2x2" | "4x2" | "4x3" | "4x4";
+
+export type WidgetPendingAction =
+  | { type: "toggle"; localId: string; ts: number }
+  | { type: "snooze_today"; localId: string; ts: number }
+  | { type: "sync_now"; ts: number };
 
 export interface SystemDynamicPalette {
   isDark: boolean;
@@ -50,6 +56,10 @@ export interface TasksWidgetConfig extends WidgetStyleConfig {
   maxItems: number;
   showProgress: boolean;
   tapToToggle: boolean;
+  showPriority: boolean;
+  showSnooze: boolean;
+  showFilterCycle: boolean;
+  showSyncButton: boolean;
 }
 
 export interface CaptureWidgetConfig extends WidgetStyleConfig {
@@ -64,12 +74,20 @@ export interface NoteWidgetConfig extends WidgetStyleConfig {
   pinnedNoteLocalId: string | null;
   showTags: boolean;
   maxLines: number;
+  showPager: boolean;
+}
+
+export interface StatsWidgetConfig extends WidgetStyleConfig {
+  showOverduePill: boolean;
+  showQuickAdd: boolean;
+  showSyncState: boolean;
 }
 
 export interface AllWidgetConfigs {
   tasks: TasksWidgetConfig;
   capture: CaptureWidgetConfig;
   note: NoteWidgetConfig;
+  stats: StatsWidgetConfig;
 }
 
 export interface WidgetPresetPalette {
@@ -100,135 +118,135 @@ export interface WidgetPresetPalette {
 export const WIDGET_PRESETS: Record<WidgetPresetId, WidgetPresetPalette> = {
   matcha: {
     id: "matcha",
-    label: "Matcha Sprout",
+    label: "Sage",
     dark: {
-      surface: "#1B2320",
-      card: "#24302B",
-      accent: "#7BC4A4",
-      accentSoft: "#2A3E35",
-      onAccent: "#102119",
+      surface: "#18211E",
+      card: "#222E29",
+      accent: "#72C19E",
+      accentSoft: "#263B32",
+      onAccent: "#0E1F17",
       ink: "#EEF5F0",
-      secondary: "#A5BCB0",
-      border: "#34473E",
+      secondary: "#9FB8AB",
+      border: "#32473E",
     },
     light: {
-      surface: "#F2F8F3",
+      surface: "#F2F7F4",
       card: "#FFFFFF",
-      accent: "#3F8E6E",
-      accentSoft: "#DCF0E4",
+      accent: "#368263",
+      accentSoft: "#DBEFE3",
       onAccent: "#FFFFFF",
-      ink: "#1B2B23",
-      secondary: "#547264",
-      border: "#CDE3D6",
+      ink: "#182620",
+      secondary: "#526D61",
+      border: "#C9DFD2",
     },
   },
   peach: {
     id: "peach",
-    label: "Peach Cream",
+    label: "Amber",
     dark: {
-      surface: "#241C19",
-      card: "#312622",
-      accent: "#F2A57C",
-      accentSoft: "#422E26",
-      onAccent: "#2A160E",
+      surface: "#221A16",
+      card: "#2E241F",
+      accent: "#F0A073",
+      accentSoft: "#412C23",
+      onAccent: "#2A150C",
       ink: "#FAF0EA",
-      secondary: "#CBB4A9",
-      border: "#4A3730",
+      secondary: "#CBB2A5",
+      border: "#4A362E",
     },
     light: {
-      surface: "#FFF6F1",
+      surface: "#FDF6F2",
       card: "#FFFFFF",
-      accent: "#D97745",
-      accentSoft: "#FBE5D8",
+      accent: "#CF6E3C",
+      accentSoft: "#FAE3D6",
       onAccent: "#FFFFFF",
-      ink: "#2E1E18",
-      secondary: "#7D6257",
-      border: "#F1D4C5",
+      ink: "#2C1C16",
+      secondary: "#785D52",
+      border: "#EED0C1",
     },
   },
   lavender: {
     id: "lavender",
-    label: "Lavender Milk",
+    label: "Iris",
     dark: {
-      surface: "#1E1C26",
-      card: "#292634",
-      accent: "#B8A4F5",
-      accentSoft: "#36304A",
-      onAccent: "#1C1630",
+      surface: "#1B1924",
+      card: "#262333",
+      accent: "#B49FF5",
+      accentSoft: "#342D4A",
+      onAccent: "#1B1430",
       ink: "#F2EFFB",
-      secondary: "#B8B1CF",
-      border: "#413B56",
+      secondary: "#B4ACC9",
+      border: "#403956",
     },
     light: {
       surface: "#F6F4FC",
       card: "#FFFFFF",
-      accent: "#7358C7",
-      accentSoft: "#E9E3FA",
+      accent: "#6C52BF",
+      accentSoft: "#E8E1FA",
       onAccent: "#FFFFFF",
-      ink: "#231E36",
-      secondary: "#655E80",
-      border: "#DCD5F4",
+      ink: "#221D34",
+      secondary: "#625B7A",
+      border: "#DAD2F2",
     },
   },
   sky: {
     id: "sky",
-    label: "Cloud Sky",
+    label: "Sky",
     dark: {
-      surface: "#182128",
-      card: "#212D37",
-      accent: "#7AC2E8",
-      accentSoft: "#283D4D",
-      onAccent: "#0F212D",
+      surface: "#151F26",
+      card: "#1F2B35",
+      accent: "#72BCE4",
+      accentSoft: "#253A4A",
+      onAccent: "#0D1F2B",
       ink: "#EEF6FA",
-      secondary: "#A5BCCB",
-      border: "#324553",
+      secondary: "#A1BACB",
+      border: "#304453",
     },
     light: {
-      surface: "#F2F8FC",
+      surface: "#F2F7FB",
       card: "#FFFFFF",
-      accent: "#2E84B3",
-      accentSoft: "#DCF0FA",
+      accent: "#287AA8",
+      accentSoft: "#D9EEF9",
       onAccent: "#FFFFFF",
-      ink: "#162632",
-      secondary: "#546F82",
-      border: "#CDE2EF",
+      ink: "#152530",
+      secondary: "#516C7E",
+      border: "#C9DFED",
     },
   },
   terracotta: {
     id: "terracotta",
-    label: "Terracotta Clay",
+    label: "Clay",
     dark: {
-      surface: "#211B19",
-      card: "#2C2421",
-      accent: "#E08256",
-      accentSoft: "#3E2920",
+      surface: "#201917",
+      card: "#2C2320",
+      accent: "#DF7F54",
+      accentSoft: "#3E281F",
       onAccent: "#FFFFFF",
       ink: "#F4ECE8",
-      secondary: "#B8ABA4",
-      border: "#443631",
+      secondary: "#B8AAA2",
+      border: "#453630",
     },
     light: {
       surface: "#FAF3EE",
       card: "#FFFFFF",
-      accent: "#C65D31",
-      accentSoft: "#F7E0D5",
+      accent: "#C2592E",
+      accentSoft: "#F6DFD3",
       onAccent: "#FFFFFF",
       ink: "#2B1E19",
-      secondary: "#745F56",
-      border: "#E9D2C7",
+      secondary: "#745F55",
+      border: "#E8D0C4",
     },
   },
   charcoal: {
     id: "charcoal",
-    label: "Warm Charcoal",
+    label: "Slate",
     dark: {
-      surface: "#1C1E20",
-      card: "#25282B",
+      surface: "#191B1E",
+      card: "#23262A",
       accent: "#5EA398",
       accentSoft: "#1D2F2D",
       onAccent: "#FFFFFF",
       ink: "#ECEAE4",
-      secondary: "#A2A09A",
+      secondary: "#A09E98",
       border: "#303438",
     },
     light: {
@@ -245,12 +263,12 @@ export const WIDGET_PRESETS: Record<WidgetPresetId, WidgetPresetPalette> = {
 };
 
 export const MASCOT_OPTIONS: Array<{ id: WidgetMascotId; emoji: string; label: string }> = [
+  { id: "none", emoji: "", label: "None" },
   { id: "sprout", emoji: "🌱", label: "Sprout" },
-  { id: "kitty", emoji: "🐱", label: "Kitty" },
-  { id: "sparkles", emoji: "✨", label: "Sparkles" },
-  { id: "notebook", emoji: "📓", label: "Notebook" },
+  { id: "sparkles", emoji: "✦", label: "Spark" },
+  { id: "notebook", emoji: "📓", label: "Note" },
   { id: "cloud", emoji: "☁️", label: "Cloud" },
-  { id: "none", emoji: "", label: "Clean" },
+  { id: "kitty", emoji: "🐱", label: "Cat" },
 ];
 
 export const CORNER_DP: Record<WidgetCornerStyle, number> = {
@@ -272,7 +290,6 @@ export function resolveWidgetPalette(
     return systemPalette;
   }
   if (config.colorMode === "system" && !systemPalette) {
-    // Fallback preview for Material You when running outside compiled Android 12+ build
     return appTheme === "dark"
       ? WIDGET_PRESETS.matcha.dark
       : WIDGET_PRESETS.matcha.light;
@@ -310,14 +327,30 @@ export interface WidgetTaskSnapshot {
   title: string;
   is_done: boolean;
   is_overdue: boolean;
+  due_date: string | null;
   due_label: string | null;
   priority: string | null;
+  tags: string[];
+}
+
+export interface WidgetNoteSnapshot {
+  local_id: string;
+  title: string;
+  excerpt: string;
+  tags: string[];
+  updatedLabel: string;
 }
 
 export interface WidgetSyncSnapshot {
   updatedAt: string;
+  todayIso: string;
   appTheme: ThemeMode;
   configs: AllWidgetConfigs;
+  syncMeta: {
+    lastSyncAt: string | null;
+    pendingCount: number;
+    isOnline: boolean;
+  };
   stats: {
     activeCount: number;
     overdueCount: number;
@@ -326,11 +359,7 @@ export interface WidgetSyncSnapshot {
     pendingSyncCount: number;
   };
   tasks: WidgetTaskSnapshot[];
-  pinnedNote: {
-    local_id: string;
-    title: string;
-    excerpt: string;
-    tags: string[];
-    updatedLabel: string;
-  } | null;
+  allTasks: WidgetTaskSnapshot[];
+  pinnedNote: WidgetNoteSnapshot | null;
+  recentNotes: WidgetNoteSnapshot[];
 }

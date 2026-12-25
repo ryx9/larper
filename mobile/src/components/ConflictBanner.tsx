@@ -46,8 +46,7 @@ export function ConflictBanner({ conflict }: { conflict: SyncConflict }) {
         </Text>
       </View>
       <Text variant="secondary" className="mb-3">
-        Edited on both Android and laptop (expected rev {conflict.expected_revision ?? "?"}, server rev{" "}
-        {conflict.current_revision ?? "?"}). Choose which version to keep:
+        Edited on both your phone and laptop. Choose which version to keep.
       </Text>
       <View className="flex-row gap-2">
         <Button

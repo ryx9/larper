@@ -60,7 +60,7 @@ export default function SettingsScreen() {
     triggerSync,
   } = useApp();
 
-  const appVersion = Constants.expoConfig?.version ?? "1.0.8";
+  const appVersion = Constants.expoConfig?.version ?? "1.0.9";
 
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
   const [apiToken, setApiToken] = useState(settings.apiToken);
@@ -123,7 +123,7 @@ export default function SettingsScreen() {
         if (!granted.granted) {
           Alert.alert(
             "Camera Permission Required",
-            "Allow camera access to scan the QR code printed by `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair`."
+            "Allow camera access to scan the pairing QR code from your laptop."
           );
           return;
         }
@@ -154,7 +154,7 @@ export default function SettingsScreen() {
       if (!text) {
         Alert.alert(
           "Clipboard Empty",
-          "Copy the `larper://pair?...` URI from your laptop terminal first."
+          "Copy the larper://pair pairing URI from your laptop first."
         );
         return;
       }
@@ -371,18 +371,18 @@ export default function SettingsScreen() {
       {initError ? (
         <Card className="gap-1 border-danger/50 bg-danger-soft/40">
           <Text variant="h3" className="text-danger">
-            Local Database Error
+            Storage Error
           </Text>
           <Text variant="caption">{initError}</Text>
         </Card>
       ) : null}
 
-      {/* Tailscale Connection + QR Pairing */}
+      {/* Laptop Connection + QR Pairing */}
       <Card className="gap-3.5">
         <CardHeader className="mb-0">
           <View className="flex-row items-center gap-2">
             <ShieldCheck size={18} color={palette.sage} />
-            <Text variant="h2">Tailscale Laptop Connection</Text>
+            <Text variant="h2">Laptop Connection</Text>
           </View>
           <Badge
             label={isServerReachable ? "Connected" : "Offline"}
@@ -399,15 +399,15 @@ export default function SettingsScreen() {
             <QrCode size={20} color="#FFFFFF" />
           </View>
           <View className="flex-1">
-            <Text className="font-semibold text-ink">Scan Laptop Pairing QR</Text>
+            <Text className="font-semibold text-ink">Scan Pairing QR</Text>
             <Text variant="caption">
-              Run `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair` and scan the terminal QR
+              Scan the pairing QR code from your laptop terminal
             </Text>
           </View>
         </Pressable>
 
         <Button
-          label="Paste Pairing URI from Clipboard"
+          label="Paste Pairing URI"
           variant="secondary"
           size="sm"
           icon={<ClipboardPaste size={14} color={palette.ink} />}
@@ -415,32 +415,32 @@ export default function SettingsScreen() {
         />
 
         <Input
-          label="Tailscale Serve HTTPS URL"
+          label="Server URL"
           value={serverUrl}
           onChangeText={setServerUrl}
-          placeholder="https://omarchy.tail2fd6db.ts.net:8443"
+          placeholder="https://your-laptop.ts.net:8443"
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
-          hint="Use private Tailscale Serve HTTPS (never Tailscale Funnel)."
+          hint="Private Tailscale Serve HTTPS URL."
         />
 
         {serverUrl.trim() && !isTailscaleHttpsUrl(serverUrl) ? (
           <Text variant="caption" className="text-amber">
-            Tip: Expected a private Tailscale HTTPS hostname ending in .ts.net (e.g.
+            Expected a private Tailscale HTTPS URL ending in .ts.net (for example
             https://your-laptop.ts.net:8443).
           </Text>
         ) : null}
 
         <Input
-          label="API Token (Bearer Secret)"
+          label="API Token"
           value={apiToken}
           onChangeText={setApiToken}
-          placeholder="larp_... (auto-filled by QR scan)"
+          placeholder="larp_... (filled by QR scan)"
           secureTextEntry
           autoCapitalize="none"
           autoCorrect={false}
-          hint="Stored encrypted in Android Keystore via expo-secure-store."
+          hint="Stored securely on this device."
         />
 
         {/* Token Explanation Accordion */}
@@ -451,7 +451,7 @@ export default function SettingsScreen() {
           <View className="flex-row items-center gap-2">
             <HelpCircle size={15} color={palette.sage} />
             <Text className="text-xs font-semibold text-ink">
-              What is LARPER_API_TOKEN?
+              What is an API token?
             </Text>
           </View>
           {showTokenHelp ? (
@@ -464,17 +464,13 @@ export default function SettingsScreen() {
         {showTokenHelp ? (
           <View className="gap-1.5 rounded-xl border border-border bg-elevated p-3">
             <Text variant="caption" className="leading-[18px] text-secondary">
-              • Tailscale encrypts your network tunnel, while the API token is an extra
-              device secret required in the Authorization header so only paired devices
-              can read or edit your notes.
+              • Only paired devices with a valid token can read or edit your notes.
             </Text>
             <Text variant="caption" className="leading-[18px] text-secondary">
-              • On first run, your laptop automatically generates a random `larp_...`
-              device token, stores only its SHA-256 hash in SQLite, and prints a pairing
-              QR in your terminal (`python api_server.py --pair`).
+              • Your laptop generates a device token automatically when you pair via QR code.
             </Text>
             <Text variant="caption" className="leading-[18px] text-secondary">
-              • Optionally you can still override it via `LARPER_API_TOKEN` env var.
+              • You can also revoke individual devices below at any time.
             </Text>
           </View>
         ) : null}
@@ -518,7 +514,7 @@ export default function SettingsScreen() {
         <View className="flex-1">
           <Text variant="h3">Home Screen Widget Studio</Text>
           <Text variant="caption">
-            Customize cute Material You & pastel widgets for your Android launcher
+            Customize colors, layout, and quick actions
           </Text>
         </View>
       </Pressable>
@@ -546,7 +542,7 @@ export default function SettingsScreen() {
               />
             </View>
             <Button
-              label="Mint"
+              label="Create"
               size="md"
               variant="sage"
               icon={<Plus size={15} color="#FFFFFF" />}
@@ -587,7 +583,7 @@ export default function SettingsScreen() {
 
           {activeTokens.length === 0 ? (
             <Text variant="caption">
-              No active device tokens listed yet. Run `python api_server.py --pair` or tap Mint.
+              No active devices yet. Tap Create or pair a new device from your laptop.
             </Text>
           ) : (
             <View className="gap-2">
@@ -641,12 +637,12 @@ export default function SettingsScreen() {
           </View>
           <View className="flex-row flex-wrap gap-2">
             <Chip
-              label="Dark Charcoal"
+              label="Dark"
               selected={themeMode === "dark"}
               onPress={() => void setThemeMode("dark")}
             />
             <Chip
-              label="Warm Light"
+              label="Light"
               selected={themeMode === "light"}
               onPress={() => void setThemeMode("light")}
             />
@@ -658,7 +654,7 @@ export default function SettingsScreen() {
       {conflicts.length > 0 ? (
         <View className="gap-2.5">
           <Text variant="label" className="text-danger">
-            Conflicts Requiring Review ({conflicts.length})
+            Conflicts ({conflicts.length})
           </Text>
           {conflicts.map((conflict) => (
             <ConflictBanner key={conflict.conflict_id} conflict={conflict} />
@@ -666,12 +662,12 @@ export default function SettingsScreen() {
         </View>
       ) : null}
 
-      {/* Sync Status & Outbox */}
+      {/* Sync */}
       <Card className="gap-3">
         <CardHeader className="mb-0">
           <View className="flex-row items-center gap-2">
             <RefreshCw size={17} color={palette.sage} />
-            <Text variant="h2">Synchronization & Outbox</Text>
+            <Text variant="h2">Sync</Text>
           </View>
           <Badge
             label={`${pendingCount} queued`}
@@ -681,14 +677,13 @@ export default function SettingsScreen() {
 
         <View className="gap-1">
           <Text variant="secondary">
-            Last successful sync: {formatRelativeTime(lastSyncAt)}
+            Last synced: {formatRelativeTime(lastSyncAt)}
           </Text>
           <Text variant="caption">
-            Cached locally: {cachedCounts.notes} notes • {cachedCounts.tasks} tasks
+            On device: {cachedCounts.notes} notes • {cachedCounts.tasks} tasks
           </Text>
           <Text variant="caption">
-            Auto-sync checks laptop changes every 15s while open and runs in Android
-            background (~15m) over Tailscale.
+            Auto-syncs every 15s while open and periodically in the background.
           </Text>
           {isSyncing && syncStage ? (
             <Text variant="caption" className="text-sage">
@@ -719,7 +714,7 @@ export default function SettingsScreen() {
 
         {outbox.length > 0 ? (
           <View className="gap-2 border-t border-border pt-3">
-            <Text variant="label">Queued Operations ({outbox.length})</Text>
+            <Text variant="label">Queued Changes ({outbox.length})</Text>
             {outbox.map((op) => (
               <View
                 key={op.operation_id}
@@ -752,9 +747,7 @@ export default function SettingsScreen() {
             ))}
           </View>
         ) : (
-          <Text variant="caption">
-            Outbox is empty — all local changes are synced to your laptop.
-          </Text>
+          <Text variant="caption">All changes synced.</Text>
         )}
       </Card>
 
@@ -815,7 +808,7 @@ export default function SettingsScreen() {
 
           <View className="absolute inset-x-6 bottom-12 items-center gap-3">
             <Text className="text-center text-xs text-white/80">
-              Run `./scripts/start_tailscale_serve.sh` or `python api_server.py --pair` on your laptop
+              Run the pairing command on your laptop to display the QR code
             </Text>
             <Pressable
               onPress={() => void handlePastePairing()}

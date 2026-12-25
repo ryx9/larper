@@ -49,7 +49,7 @@ export default function AskScreen() {
     if (!q || loading) return;
 
     if (!client || !isConfigured) {
-      setOfflineError("Connect your laptop's Tailscale Serve URL in Settings first.");
+      setOfflineError("Connect your laptop in Settings first.");
       return;
     }
 
@@ -83,10 +83,10 @@ export default function AskScreen() {
     } catch (err) {
       const msg =
         err instanceof NetworkError
-          ? "Laptop is unreachable over Tailscale. Check that your PC is awake and api_server.py is running."
+          ? "Can't reach your laptop. Check that it's awake and the server is running."
           : err instanceof Error
           ? err.message
-          : "Could not reach LARPer RAG endpoint";
+          : "Could not reach your laptop.";
       setOfflineError(msg);
     } finally {
       setLoading(false);
@@ -132,7 +132,7 @@ export default function AskScreen() {
         <View className="flex-row items-center justify-between">
           <View className="flex-row items-center gap-2">
             <Sparkles size={18} color={palette.sage} />
-            <Text variant="h2">Knowledge Base Q&A</Text>
+            <Text variant="h2">Ask</Text>
           </View>
           <ConnectionPill compact />
         </View>
@@ -148,7 +148,7 @@ export default function AskScreen() {
             <Text variant="secondary">{offlineError}</Text>
             <View className="flex-row gap-2">
               <Button
-                label="Connection Settings"
+                label="Settings"
                 variant="secondary"
                 size="sm"
                 onPress={() => router.push("/settings")}
@@ -160,8 +160,7 @@ export default function AskScreen() {
         {messages.length === 0 ? (
           <Card className="gap-3">
             <Text variant="body">
-              Ask questions across your notes, tasks, and workspace graph. Answers are
-              synthesized on your laptop and returned with source notes.
+              Ask questions about your notes and tasks. Answers include source links.
             </Text>
             <Text variant="label">Try asking</Text>
             <View className="gap-2">
@@ -193,7 +192,7 @@ export default function AskScreen() {
               <>
                 <View className="flex-row items-center justify-between">
                   <Badge
-                    label={msg.mode === "retrieval_only" ? "Retrieval Mode" : "LARPer Answer"}
+                    label={msg.mode === "retrieval_only" ? "Sources" : "Answer"}
                     variant="sage"
                   />
                 </View>
@@ -228,7 +227,7 @@ export default function AskScreen() {
         {loading ? (
           <View className="flex-row items-center gap-2 px-2 py-2">
             <ActivityIndicator size="small" color={palette.sage} />
-            <Text variant="caption">Querying laptop knowledge graph...</Text>
+            <Text variant="caption">Thinking...</Text>
           </View>
         ) : null}
       </ScrollView>
@@ -238,7 +237,7 @@ export default function AskScreen() {
         <TextInput
           value={input}
           onChangeText={setInput}
-          placeholder="Ask your knowledge base..."
+          placeholder="Ask a question..."
           placeholderTextColor={palette.muted}
           multiline
           maxLength={1000}

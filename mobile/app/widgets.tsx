@@ -31,15 +31,23 @@ import {
   type WidgetDensity,
   type WidgetKind,
   type WidgetPresetId,
+  type WidgetPreviewSize,
 } from "@/widgets/types";
 
 const CUSTOM_SWATCHES = [
-  "#7BC4A4",
-  "#F2A57C",
-  "#B8A4F5",
-  "#7AC2E8",
-  "#F294B8",
-  "#E5B85C",
+  "#72C19E",
+  "#F0A073",
+  "#B49FF5",
+  "#72BCE4",
+  "#E08256",
+  "#5EA398",
+];
+
+const PREVIEW_SIZES: Array<{ id: WidgetPreviewSize; label: string }> = [
+  { id: "2x2", label: "2×2" },
+  { id: "4x2", label: "4×2" },
+  { id: "4x3", label: "4×3" },
+  { id: "4x4", label: "4×4" },
 ];
 
 export default function WidgetsStudioScreen() {
@@ -57,6 +65,7 @@ export default function WidgetsStudioScreen() {
   } = useApp();
 
   const [activeKind, setActiveKind] = useState<WidgetKind>("tasks");
+  const [previewSize, setPreviewSize] = useState<WidgetPreviewSize>("4x3");
   const [notes, setNotes] = useState<LocalNote[]>([]);
   const [pinning, setPinning] = useState(false);
 
@@ -77,6 +86,14 @@ export default function WidgetsStudioScreen() {
       active = false;
     };
   }, [ready, repository, dataVersion]);
+
+  const handleSelectKind = (kind: WidgetKind) => {
+    setActiveKind(kind);
+    if (kind === "stats") setPreviewSize("2x2");
+    else if (kind === "capture") setPreviewSize("4x2");
+    else if (kind === "note") setPreviewSize("4x2");
+    else setPreviewSize("4x3");
+  };
 
   const activeStyle = widgetConfigs[activeKind];
 
@@ -99,13 +116,13 @@ export default function WidgetsStudioScreen() {
       const ok = await requestPinAndroidWidget(activeKind);
       if (ok) {
         Alert.alert(
-          "Widget Pin Requested",
-          "Confirm the prompt from your Android launcher to drop the widget onto your home screen."
+          "Pin requested",
+          "Confirm the prompt from your launcher to add this widget to your home screen."
         );
       } else {
         Alert.alert(
-          "Native Build Required",
-          "Direct pinning works in the compiled Android APK (`npx expo run:android`). Or long-press your Android home screen → Widgets → LARPer!"
+          "Add manually",
+          "Direct pinning requires the installed Android app build. You can also long-press your home screen, open Widgets, and pick LARPer."
         );
       }
     } finally {
@@ -122,8 +139,14 @@ export default function WidgetsStudioScreen() {
 
   const previewSnapshot = widgetSnapshot ?? {
     updatedAt: new Date().toISOString(),
+    todayIso: new Date().toISOString().slice(0, 10),
     appTheme: themeMode,
     configs: widgetConfigs,
+    syncMeta: {
+      lastSyncAt: null,
+      pendingCount: 0,
+      isOnline: true,
+    },
     stats: {
       activeCount: 2,
       overdueCount: 0,
@@ -132,7 +155,9 @@ export default function WidgetsStudioScreen() {
       pendingSyncCount: 0,
     },
     tasks: [],
+    allTasks: [],
     pinnedNote: null,
+    recentNotes: [],
   };
 
   return (
@@ -141,41 +166,63 @@ export default function WidgetsStudioScreen() {
       contentContainerClassName="gap-4 px-4 pb-12 pt-3"
       keyboardShouldPersistTaps="handled"
     >
-      {/* Top Widget Type Switcher */}
-      <View className="flex-row gap-2">
-        {(
-          [
-            { id: "tasks", label: "Tasks" },
-            { id: "capture", label: "Quick Capture" },
-            { id: "note", label: "Pocket Note" },
-          ] as Array<{ id: WidgetKind; label: string }>
-        ).map((tab) => (
-          <Chip
-            key={tab.id}
-            label={tab.label}
-            selected={activeKind === tab.id}
-            variant="amber"
-            onPress={() => setActiveKind(tab.id)}
-          />
-        ))}
-      </View>
+      {/* Widget Type Switcher */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View className="flex-row gap-2">
+          {(
+            [
+              { id: "tasks", label: "Tasks" },
+              { id: "capture", label: "Capture" },
+              { id: "note", label: "Note" },
+              { id: "stats", label: "Pulse" },
+            ] as Array<{ id: WidgetKind; label: string }>
+          ).map((tab) => (
+            <Chip
+              key={tab.id}
+              label={tab.label}
+              selected={activeKind === tab.id}
+              variant="amber"
+              onPress={() => handleSelectKind(tab.id)}
+            />
+          ))}
+        </View>
+      </ScrollView>
 
-      {/* Live Preview */}
+      {/* Live Preview + Size Switcher */}
       <View className="gap-2">
-        <View className="flex-row items-center justify-between">
-          <Text variant="label">Live Home Screen Preview</Text>
-          <Badge
-            label={
-              activeStyle.colorMode === "system"
-                ? "Material You"
-                : activeStyle.colorMode === "preset"
-                ? WIDGET_PRESETS[activeStyle.presetId].label
-                : activeStyle.colorMode === "custom"
-                ? activeStyle.customAccent
-                : "App Theme"
-            }
-            variant="sage"
-          />
+        <View className="flex-row items-center justify-between gap-2">
+          <Text variant="label">Preview</Text>
+          <View className="flex-row items-center gap-1.5">
+            {PREVIEW_SIZES.map((sz) => (
+              <Pressable
+                key={sz.id}
+                onPress={() => setPreviewSize(sz.id)}
+                className={`rounded-lg px-2 py-0.5 ${
+                  previewSize === sz.id ? "bg-sage-soft" : "bg-elevated"
+                }`}
+              >
+                <Text
+                  className={`text-[11px] font-semibold ${
+                    previewSize === sz.id ? "text-sage" : "text-secondary"
+                  }`}
+                >
+                  {sz.label}
+                </Text>
+              </Pressable>
+            ))}
+            <Badge
+              label={
+                activeStyle.colorMode === "system"
+                  ? "Dynamic"
+                  : activeStyle.colorMode === "preset"
+                  ? WIDGET_PRESETS[activeStyle.presetId].label
+                  : activeStyle.colorMode === "custom"
+                  ? activeStyle.customAccent
+                  : "App"
+              }
+              variant="sage"
+            />
+          </View>
         </View>
         <WidgetPreviewCard
           kind={activeKind}
@@ -183,22 +230,23 @@ export default function WidgetsStudioScreen() {
           snapshot={previewSnapshot}
           appTheme={themeMode}
           systemPalette={systemDynamicPalette}
+          previewSize={previewSize}
         />
       </View>
 
-      {/* Add to Home Screen Button */}
+      {/* Pin Action */}
       <Card className="gap-2.5">
-        <View className="flex-row items-center justify-between gap-2">
+        <View className="flex-row items-center justify-between gap-3">
           <View className="flex-1">
-            <Text variant="h3">Android Home Screen</Text>
+            <Text variant="h3">Home Screen</Text>
             <Text variant="caption">
               {nativeAvailable
-                ? "Native Android widget provider active & updating automatically."
-                : "Your design saves immediately. Install the Android dev/release build to place widgets on your launcher."}
+                ? "Widgets update live as you edit, sync, or resize."
+                : "Changes save automatically. Pin from an installed Android build."}
             </Text>
           </View>
           <Button
-            label="Pin Widget"
+            label="Add Widget"
             variant="primary"
             size="sm"
             loading={pinning}
@@ -208,28 +256,28 @@ export default function WidgetsStudioScreen() {
         </View>
       </Card>
 
-      {/* Color Palette & Material You */}
+      {/* Colors */}
       <Card className="gap-3.5">
         <CardHeader className="mb-0">
           <View className="flex-row items-center gap-2">
             <Palette size={17} color={palette.sage} />
-            <Text variant="h2">Colors & Material You</Text>
+            <Text variant="h2">Colors</Text>
           </View>
           <Pressable
             onPress={() => void refreshSystemDynamicPalette()}
             className="rounded-lg bg-elevated px-2.5 py-1"
           >
-            <Text className="text-[11px] font-semibold text-sage">Sync Wallpaper</Text>
+            <Text className="text-[11px] font-semibold text-sage">Refresh wallpaper</Text>
           </Pressable>
         </CardHeader>
 
         <View className="flex-row flex-wrap gap-2">
           {(
             [
-              { id: "system", label: "Android Material You" },
-              { id: "preset", label: "Cute Pastels" },
-              { id: "app", label: "Match App" },
-              { id: "custom", label: "Custom Hex" },
+              { id: "system", label: "Material You" },
+              { id: "preset", label: "Presets" },
+              { id: "app", label: "Match app" },
+              { id: "custom", label: "Custom" },
             ] as Array<{ id: WidgetColorMode; label: string }>
           ).map((modeOpt) => (
             <Chip
@@ -244,8 +292,7 @@ export default function WidgetsStudioScreen() {
         {activeStyle.colorMode === "system" ? (
           <View className="gap-2 rounded-xl border border-border bg-elevated p-3">
             <Text variant="caption" className="leading-[18px] text-secondary">
-              Adapts dynamically to your Android 12+ wallpaper colors (`system_accent1` &
-              `system_neutral1`) and dark/light system theme.
+              Follows your Android 12+ wallpaper colors and system light or dark theme.
             </Text>
             {systemDynamicPalette ? (
               <View className="flex-row items-center gap-2">
@@ -261,7 +308,7 @@ export default function WidgetsStudioScreen() {
                     className="h-6 w-6 rounded-full border"
                   />
                 ))}
-                <Text variant="caption">Detected system wallpaper palette</Text>
+                <Text variant="caption">Active wallpaper palette</Text>
               </View>
             ) : null}
           </View>
@@ -317,32 +364,32 @@ export default function WidgetsStudioScreen() {
               ))}
             </View>
             <Input
-              label="Custom Accent Hex"
+              label="Accent hex"
               value={activeStyle.customAccent}
               onChangeText={(txt) => updateStyleField("customAccent", txt)}
-              placeholder="#7BC4A4"
+              placeholder="#72C19E"
               autoCapitalize="none"
             />
           </View>
         ) : null}
       </Card>
 
-      {/* Cute Style & Mascot */}
+      {/* Style & Shape */}
       <Card className="gap-3.5">
         <View className="flex-row items-center gap-2">
           <Sparkles size={17} color={palette.amber} />
-          <Text variant="h2">Cuteness, Mascot & Shape</Text>
+          <Text variant="h2">Style</Text>
         </View>
 
         <Input
-          label="Widget Title"
+          label="Title"
           value={activeStyle.title}
           onChangeText={(txt) => updateStyleField("title", txt)}
-          placeholder="Widget header label"
+          placeholder="Widget title"
         />
 
         <View className="gap-1.5">
-          <Text variant="label">Mascot Badge</Text>
+          <Text variant="label">Icon badge</Text>
           <View className="flex-row flex-wrap gap-2">
             {MASCOT_OPTIONS.map((m) => (
               <Chip
@@ -356,13 +403,13 @@ export default function WidgetsStudioScreen() {
         </View>
 
         <View className="gap-1.5">
-          <Text variant="label">Corner Roundness</Text>
+          <Text variant="label">Corners</Text>
           <View className="flex-row gap-2">
             {(
               [
                 { id: "crisp", label: "Crisp" },
                 { id: "soft", label: "Soft" },
-                { id: "bubbly", label: "Bubbly" },
+                { id: "bubbly", label: "Round" },
               ] as Array<{ id: WidgetCornerStyle; label: string }>
             ).map((c) => (
               <Chip
@@ -395,7 +442,7 @@ export default function WidgetsStudioScreen() {
               {(["cozy", "compact"] as WidgetDensity[]).map((d) => (
                 <Chip
                   key={d}
-                  label={d === "cozy" ? "Cozy" : "Compact"}
+                  label={d === "cozy" ? "Relaxed" : "Compact"}
                   selected={activeStyle.density === d}
                   onPress={() => updateStyleField("density", d)}
                 />
@@ -411,24 +458,27 @@ export default function WidgetsStudioScreen() {
           <Sliders size={17} color={palette.sage} />
           <Text variant="h2">
             {activeKind === "tasks"
-              ? "Task Feed Options"
+              ? "Tasks options"
               : activeKind === "capture"
-              ? "Quick Action Buttons"
-              : "Pocket Note Source"}
+              ? "Capture actions"
+              : activeKind === "note"
+              ? "Note options"
+              : "Pulse options"}
           </Text>
         </View>
 
         {activeKind === "tasks" ? (
           <View className="gap-3">
             <View className="gap-1.5">
-              <Text variant="label">Which tasks to display</Text>
+              <Text variant="label">Default filter</Text>
               <View className="flex-row flex-wrap gap-2">
                 {(
                   [
-                    { id: "today_overdue", label: "Today & Overdue" },
-                    { id: "active", label: "All Active" },
-                    { id: "high", label: "High Priority" },
-                    { id: "tag", label: "By #tag" },
+                    { id: "today_overdue", label: "Today" },
+                    { id: "overdue", label: "Overdue" },
+                    { id: "high", label: "High priority" },
+                    { id: "active", label: "All active" },
+                    { id: "tag", label: "By tag" },
                   ] as Array<{ id: TasksWidgetFilter; label: string }>
                 ).map((f) => (
                   <Chip
@@ -448,7 +498,7 @@ export default function WidgetsStudioScreen() {
 
             {widgetConfigs.tasks.filter === "tag" ? (
               <Input
-                label="Filter Tag"
+                label="Tag"
                 value={widgetConfigs.tasks.filterTag}
                 onChangeText={(txt) =>
                   void updateWidgetConfigs((prev) => ({
@@ -456,14 +506,14 @@ export default function WidgetsStudioScreen() {
                     tasks: { ...prev.tasks, filterTag: txt },
                   }))
                 }
-                placeholder="e.g. work or errands"
+                placeholder="work"
               />
             ) : null}
 
             <View className="gap-1.5">
-              <Text variant="label">Visible Items</Text>
-              <View className="flex-row gap-2">
-                {[2, 3, 4, 5, 6].map((cnt) => (
+              <Text variant="label">Max rows</Text>
+              <View className="flex-row flex-wrap gap-2">
+                {[3, 4, 5, 6, 8].map((cnt) => (
                   <Chip
                     key={cnt}
                     label={String(cnt)}
@@ -480,7 +530,7 @@ export default function WidgetsStudioScreen() {
             </View>
 
             <View className="flex-row items-center justify-between py-1">
-              <Text variant="body">Show completion progress bar</Text>
+              <Text variant="body">Progress bar</Text>
               <Switch
                 value={widgetConfigs.tasks.showProgress}
                 onValueChange={(v) =>
@@ -492,12 +542,68 @@ export default function WidgetsStudioScreen() {
               />
             </View>
 
+            <View className="flex-row items-center justify-between py-1">
+              <Text variant="body">Priority indicator</Text>
+              <Switch
+                value={widgetConfigs.tasks.showPriority}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    tasks: { ...prev.tasks, showPriority: v },
+                  }))
+                }
+              />
+            </View>
+
             <View className="flex-row items-center justify-between gap-3 py-1">
               <View className="flex-1">
-                <Text variant="body">Checkbox toggles on home screen</Text>
-                <Text variant="caption">
-                  Tap ○ to complete inline; tap the task text to edit or reschedule in Calendar
-                </Text>
+                <Text variant="body">Quick snooze</Text>
+                <Text variant="caption">Show a Today button on overdue items</Text>
+              </View>
+              <Switch
+                value={widgetConfigs.tasks.showSnooze}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    tasks: { ...prev.tasks, showSnooze: v },
+                  }))
+                }
+              />
+            </View>
+
+            <View className="flex-row items-center justify-between gap-3 py-1">
+              <View className="flex-1">
+                <Text variant="body">Filter switcher</Text>
+                <Text variant="caption">Cycle views directly on the widget</Text>
+              </View>
+              <Switch
+                value={widgetConfigs.tasks.showFilterCycle}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    tasks: { ...prev.tasks, showFilterCycle: v },
+                  }))
+                }
+              />
+            </View>
+
+            <View className="flex-row items-center justify-between py-1">
+              <Text variant="body">Sync button</Text>
+              <Switch
+                value={widgetConfigs.tasks.showSyncButton}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    tasks: { ...prev.tasks, showSyncButton: v },
+                  }))
+                }
+              />
+            </View>
+
+            <View className="flex-row items-center justify-between gap-3 py-1">
+              <View className="flex-1">
+                <Text variant="body">Complete inline</Text>
+                <Text variant="caption">Tap checkbox to finish without opening the app</Text>
               </View>
               <Switch
                 value={widgetConfigs.tasks.tapToToggle}
@@ -515,7 +621,7 @@ export default function WidgetsStudioScreen() {
         {activeKind === "capture" ? (
           <View className="gap-3">
             <View className="gap-1.5">
-              <Text variant="label">Prompt Banner Text</Text>
+              <Text variant="label">Prompt text</Text>
               <TextInput
                 value={widgetConfigs.capture.promptText}
                 onChangeText={(txt) =>
@@ -524,14 +630,14 @@ export default function WidgetsStudioScreen() {
                     capture: { ...prev.capture, promptText: txt },
                   }))
                 }
-                placeholder="Drop a thought..."
+                placeholder="Add a note or task..."
                 placeholderTextColor={palette.muted}
                 className="rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-sm text-ink"
               />
             </View>
 
             <View className="flex-row items-center justify-between py-1">
-              <Text variant="body">Show Note button</Text>
+              <Text variant="body">Note button</Text>
               <Switch
                 value={widgetConfigs.capture.showNoteButton}
                 onValueChange={(v) =>
@@ -544,7 +650,7 @@ export default function WidgetsStudioScreen() {
             </View>
 
             <View className="flex-row items-center justify-between py-1">
-              <Text variant="body">Show Task button</Text>
+              <Text variant="body">Task button</Text>
               <Switch
                 value={widgetConfigs.capture.showTaskButton}
                 onValueChange={(v) =>
@@ -557,7 +663,7 @@ export default function WidgetsStudioScreen() {
             </View>
 
             <View className="flex-row items-center justify-between py-1">
-              <Text variant="body">Show Ask AI button</Text>
+              <Text variant="body">Ask button</Text>
               <Switch
                 value={widgetConfigs.capture.showAskButton}
                 onValueChange={(v) =>
@@ -575,7 +681,7 @@ export default function WidgetsStudioScreen() {
           <View className="gap-3">
             <View className="flex-row gap-2">
               <Chip
-                label="Latest Note"
+                label="Latest"
                 selected={widgetConfigs.note.mode === "latest"}
                 onPress={() =>
                   void updateWidgetConfigs((prev) => ({
@@ -585,7 +691,7 @@ export default function WidgetsStudioScreen() {
                 }
               />
               <Chip
-                label="Pin Specific Note"
+                label="Pinned"
                 selected={widgetConfigs.note.mode === "pinned"}
                 onPress={() =>
                   void updateWidgetConfigs((prev) => ({
@@ -621,9 +727,9 @@ export default function WidgetsStudioScreen() {
             ) : null}
 
             <View className="gap-1.5">
-              <Text variant="label">Excerpt Lines</Text>
+              <Text variant="label">Body lines</Text>
               <View className="flex-row gap-2">
-                {[2, 3, 4, 6].map((cnt) => (
+                {[3, 4, 5, 8].map((cnt) => (
                   <Chip
                     key={cnt}
                     label={`${cnt} lines`}
@@ -639,8 +745,24 @@ export default function WidgetsStudioScreen() {
               </View>
             </View>
 
+            <View className="flex-row items-center justify-between gap-3 py-1">
+              <View className="flex-1">
+                <Text variant="body">Note pager</Text>
+                <Text variant="caption">Cycle recent notes with arrows on the widget</Text>
+              </View>
+              <Switch
+                value={widgetConfigs.note.showPager}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    note: { ...prev.note, showPager: v },
+                  }))
+                }
+              />
+            </View>
+
             <View className="flex-row items-center justify-between py-1">
-              <Text variant="body">Show #tags on widget</Text>
+              <Text variant="body">Show tags</Text>
               <Switch
                 value={widgetConfigs.note.showTags}
                 onValueChange={(v) =>
@@ -653,10 +775,51 @@ export default function WidgetsStudioScreen() {
             </View>
           </View>
         ) : null}
+
+        {activeKind === "stats" ? (
+          <View className="gap-3">
+            <View className="flex-row items-center justify-between py-1">
+              <Text variant="body">Overdue badge</Text>
+              <Switch
+                value={widgetConfigs.stats.showOverduePill}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    stats: { ...prev.stats, showOverduePill: v },
+                  }))
+                }
+              />
+            </View>
+            <View className="flex-row items-center justify-between py-1">
+              <Text variant="body">Sync status badge</Text>
+              <Switch
+                value={widgetConfigs.stats.showSyncState}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    stats: { ...prev.stats, showSyncState: v },
+                  }))
+                }
+              />
+            </View>
+            <View className="flex-row items-center justify-between py-1">
+              <Text variant="body">Quick add button</Text>
+              <Switch
+                value={widgetConfigs.stats.showQuickAdd}
+                onValueChange={(v) =>
+                  void updateWidgetConfigs((prev) => ({
+                    ...prev,
+                    stats: { ...prev.stats, showQuickAdd: v },
+                  }))
+                }
+              />
+            </View>
+          </View>
+        ) : null}
       </Card>
 
       <Button
-        label={`Reset ${activeKind} widget to defaults`}
+        label="Reset to defaults"
         variant="ghost"
         size="sm"
         icon={<RotateCcw size={14} color={palette.secondary} />}

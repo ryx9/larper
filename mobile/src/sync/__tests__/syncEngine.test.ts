@@ -935,4 +935,154 @@ describe("LarperRepository + SyncEngine", () => {
     expect(stages).toContain("Saving offline cache...");
     db.close();
   });
+
+  it("chunks outbox pushes using batchSize", async () => {
+    const db = new NodeSqliteAdapter(createTempDbPath());
+    const repo = new LarperRepository(db);
+    const server = new MockLarperServer();
+    const batchSizes: number[] = [];
+    const baseFetch = server.makeFetch();
+
+    for (let i = 1; i <= 5; i += 1) {
+      await repo.createNoteOffline({ title: `Batch Note ${i}`, content: `Body ${i}` });
+    }
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/api/sync/operations") && init?.body) {
+          const parsed = JSON.parse(String(init.body)) as { operations: unknown[] };
+          batchSizes.push(parsed.operations.length);
+        }
+        return baseFetch(input, init);
+      },
+    });
+
+    const engine = new SyncEngine({
+      repository: repo,
+      getClient: () => client,
+      batchSize: 2,
+    });
+
+    const summary = await engine.syncAll({ ignoreBackoff: true, pullRemote: false });
+    expect(summary.error).toBeUndefined();
+    expect(summary.pushed).toBe(5);
+    expect(batchSizes).toEqual([2, 2, 1]);
+    db.close();
+  });
+
+  it("treats 429 Retry-After as retryable and stops on 401 authError without burning retries", async () => {
+    const db = new NodeSqliteAdapter(createTempDbPath());
+    const repo = new LarperRepository(db);
+    await repo.createNoteOffline({ title: "Retry Note", content: "Body" });
+
+    let mode: "429" | "401" = "429";
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: async () => {
+        if (mode === "429") {
+          return new Response(JSON.stringify({ detail: "Too many requests" }), {
+            status: 429,
+            headers: { "Retry-After": "12" },
+          });
+        }
+        return new Response(JSON.stringify({ detail: "Unauthorized" }), {
+          status: 401,
+        });
+      },
+    });
+
+    const engine = new SyncEngine({ repository: repo, getClient: () => client });
+
+    const r429 = await engine.syncAll({ ignoreBackoff: true, pullRemote: false });
+    expect(r429.error).toBeTruthy();
+    expect(r429.nextRetryAt).toBeTruthy();
+    const after429 = await repo.listOutboxOperations();
+    expect(after429[0]?.retry_count).toBe(1);
+
+    mode = "401";
+    const r401 = await engine.syncAll({ ignoreBackoff: true, pullRemote: false });
+    expect(r401.authError).toBe(true);
+    expect(r401.error).toMatch(/authentication failed/i);
+    const after401 = await repo.listOutboxOperations();
+    expect(after401[0]?.retry_count).toBe(1);
+    db.close();
+  });
+
+  it("retries operations omitted from server response and preserves pending status on partial reject", async () => {
+    const db = new NodeSqliteAdapter(createTempDbPath());
+    const repo = new LarperRepository(db);
+    const { note } = await repo.createNoteOffline({ title: "Omitted Note", content: "Body" });
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ results: [], server_time: new Date().toISOString() }),
+          { status: 200 }
+        ),
+    });
+
+    const engine = new SyncEngine({ repository: repo, getClient: () => client });
+    const summary = await engine.syncAll({ ignoreBackoff: true, pullRemote: false });
+    expect(summary.pushed).toBe(0);
+    expect(summary.nextRetryAt).toBeTruthy();
+    const ops = await repo.listOutboxOperations();
+    expect(ops[0]?.last_error).toMatch(/omitted operation result/i);
+
+    // Queue a second op for the same note, then reject the first — note must remain pending
+    await repo.updateNoteOffline(note.local_id, { title: "Updated Title" });
+    await repo.markOperationRejected(ops[0]!, "bad op");
+    const refreshed = await repo.getNoteById(note.local_id);
+    expect(refreshed?.sync_status).toBe("pending");
+    db.close();
+  });
+
+  it("aborts in-flight requests on sync timeout and prevents stale writes", async () => {
+    const db = new NodeSqliteAdapter(createTempDbPath());
+    const repo = new LarperRepository(db);
+    let aborted = false;
+
+    const client = new LarperApiClient({
+      baseUrl: "https://omarchy.tail2fd6db.ts.net:8443",
+      timeoutMs: 5_000,
+      fetchImpl: (_input, init) =>
+        new Promise<Response>((resolve) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            // Even if a late response resolves after abort, the stale generation must not write
+            setTimeout(() => {
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    server_time: new Date().toISOString(),
+                    note_count: 1,
+                    active_task_count: 0,
+                    max_note_revision: 1,
+                    max_task_revision: 0,
+                    last_note_updated_at: new Date().toISOString(),
+                    last_task_updated_at: null,
+                  }),
+                  { status: 200 }
+                )
+              );
+            }, 10);
+          });
+        }),
+    });
+
+    const engine = new SyncEngine({
+      repository: repo,
+      getClient: () => client,
+      syncTimeoutMs: 35,
+    });
+
+    const timedOut = await engine.syncAll({ ignoreBackoff: true, pullRemote: true, forcePull: true });
+    expect(timedOut.error).toMatch(/timed out/i);
+    expect(aborted).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(await repo.getSyncMetadata("last_sync_at")).toBeNull();
+    db.close();
+  });
 });
