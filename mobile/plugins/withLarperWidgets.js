@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const {
   withAndroidManifest,
+  withAppBuildGradle,
   withDangerousMod,
   withMainApplication,
 } = require("@expo/config-plugins");
@@ -2879,6 +2880,21 @@ const withLarperWidgets = (config) => {
         ".widgets.LarperStatsWidgetProvider",
         "LARPer • Pulse",
         "@xml/larper_stats_widget_info"
+      );
+    }
+    return cfg;
+  });
+
+  config = withAppBuildGradle(config, (cfg) => {
+    const contents = cfg.modResults.contents;
+    if (!contents.includes("androidx.work:work-runtime-ktx")) {
+      const dep =
+        cfg.modResults.language === "kts"
+          ? 'implementation("androidx.work:work-runtime-ktx:2.10.5")'
+          : 'implementation "androidx.work:work-runtime-ktx:2.10.5"';
+      cfg.modResults.contents = contents.replace(
+        /^dependencies\s*\{/m,
+        (match) => `${match}\n    ${dep}`
       );
     }
     return cfg;
