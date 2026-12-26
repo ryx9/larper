@@ -174,22 +174,21 @@ object LarperWidgetPrefs {
             JSONArray()
         }
         arr.put(actionObj)
-        prefs.edit().putString(KEY_PENDING_ACTIONS, arr.toString()).apply()
+        prefs.edit().putString(KEY_PENDING_ACTIONS, arr.toString()).commit()
     }
 
-    fun recordPendingToggle(context: Context, localId: String) {
-        val obj = JSONObject()
-        obj.put("type", "toggle")
-        obj.put("localId", localId)
-        obj.put("ts", System.currentTimeMillis())
-        appendPendingAction(context, obj)
-
-        // Optimistically flip matching task across both tasks and allTasks arrays
+    fun recordPendingToggle(context: Context, localId: String, explicitDone: Boolean? = null) {
+        // Optimistically flip/set matching task across both tasks and allTasks arrays
+        var targetDone: Boolean? = explicitDone
         val snap = getSnapshot(context)
         if (snap != null) {
-            val deltaActive = flipTaskInArray(snap.optJSONArray("tasks"), localId)
-            val deltaAll = flipTaskInArray(snap.optJSONArray("allTasks"), localId)
-            val delta = if (deltaAll != 0) deltaAll else deltaActive
+            val resTasks = flipTaskInArray(snap.optJSONArray("tasks"), localId, explicitDone)
+            val resAll = flipTaskInArray(snap.optJSONArray("allTasks"), localId, explicitDone)
+            val chosen = if (resAll.first != 0) resAll else resTasks
+            if (targetDone == null) {
+                targetDone = chosen.second
+            }
+            val delta = chosen.first
             if (delta != 0) {
                 val stats = snap.optJSONObject("stats")
                 if (stats != null) {
@@ -202,19 +201,61 @@ object LarperWidgetPrefs {
             }
             saveSnapshot(context, snap.toString())
         }
+
+        val obj = JSONObject()
+        obj.put("type", "toggle")
+        obj.put("localId", localId)
+        if (targetDone != null) {
+            obj.put("isDone", targetDone)
+        }
+        obj.put("ts", System.currentTimeMillis())
+        appendPendingAction(context, obj)
     }
 
-    private fun flipTaskInArray(arr: JSONArray?, localId: String): Int {
-        if (arr == null) return 0
+    private fun flipTaskInArray(
+        arr: JSONArray?,
+        localId: String,
+        explicitDone: Boolean?
+    ): Pair<Int, Boolean?> {
+        if (arr == null) return Pair(0, explicitDone)
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             if (item.optString("local_id") == localId) {
-                val nextDone = !item.optBoolean("is_done", false)
+                val prevDone = item.optBoolean("is_done", false)
+                val nextDone = explicitDone ?: !prevDone
                 item.put("is_done", nextDone)
-                return if (nextDone) -1 else 1
+                val delta = when {
+                    prevDone == nextDone -> 0
+                    nextDone -> -1
+                    else -> 1
+                }
+                return Pair(delta, nextDone)
             }
         }
-        return 0
+        return Pair(0, explicitDone)
+    }
+
+    fun enqueueImmediateBackgroundSync(context: Context): Boolean {
+        return try {
+            val data = androidx.work.Data.Builder()
+                .putString("appScopeKey", context.packageName)
+                .build()
+            val constraints = androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build()
+            val req = androidx.work.OneTimeWorkRequestBuilder<expo.modules.backgroundtask.BackgroundTaskWork>()
+                .setInputData(data)
+                .setConstraints(constraints)
+                .build()
+            androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+                "LARPER_IMMEDIATE_BG_SYNC",
+                androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE,
+                req
+            )
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun recordPendingSnoozeToday(context: Context, localId: String) {
@@ -305,14 +346,14 @@ object LarperWidgetPrefs {
     fun consumePendingToggles(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_PENDING_TOGGLES, "[]") ?: "[]"
-        prefs.edit().putString(KEY_PENDING_TOGGLES, "[]").apply()
+        prefs.edit().putString(KEY_PENDING_TOGGLES, "[]").commit()
         return raw
     }
 
     fun consumePendingActions(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_PENDING_ACTIONS, "[]") ?: "[]"
-        prefs.edit().putString(KEY_PENDING_ACTIONS, "[]").apply()
+        prefs.edit().putString(KEY_PENDING_ACTIONS, "[]").commit()
         return raw
     }
 
@@ -891,11 +932,13 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
                 val localId = intent.getStringExtra(EXTRA_TASK_LOCAL_ID) ?: return
                 LarperWidgetPrefs.recordPendingToggle(context, localId)
                 LarperWidgetPrefs.updateAllWidgets(context)
+                LarperWidgetPrefs.enqueueImmediateBackgroundSync(context)
             }
             ACTION_SNOOZE_TASK -> {
                 val localId = intent.getStringExtra(EXTRA_TASK_LOCAL_ID) ?: return
                 LarperWidgetPrefs.recordPendingSnoozeToday(context, localId)
                 LarperWidgetPrefs.updateAllWidgets(context)
+                LarperWidgetPrefs.enqueueImmediateBackgroundSync(context)
             }
             ACTION_CYCLE_FILTER -> {
                 val appWidgetId = intent.getIntExtra(
@@ -913,25 +956,7 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
             ACTION_SYNC_NOW -> {
                 LarperWidgetPrefs.recordPendingSyncNow(context)
                 LarperWidgetPrefs.updateAllWidgets(context)
-                try {
-                    val data = androidx.work.Data.Builder()
-                        .putString("appScopeKey", context.packageName)
-                        .build()
-                    val constraints = androidx.work.Constraints.Builder()
-                        .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
-                        .build()
-                    val req = androidx.work.OneTimeWorkRequestBuilder<expo.modules.backgroundtask.BackgroundTaskWork>()
-                        .setInputData(data)
-                        .setConstraints(constraints)
-                        .build()
-                    androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
-                        "LARPER_IMMEDIATE_BG_SYNC",
-                        androidx.work.ExistingWorkPolicy.KEEP,
-                        req
-                    )
-                } catch (_: Throwable) {
-                    // Falls back to draining on next scheduled sync or app open
-                }
+                LarperWidgetPrefs.enqueueImmediateBackgroundSync(context)
             }
         }
     }

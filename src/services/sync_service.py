@@ -36,6 +36,9 @@ async def process_sync_operations(
     id_map_notes: dict[str, int] = {}
     id_map_tasks: dict[str, int] = {}
 
+    any_applied = False
+    dirty_paths: set[str | None] = set()
+
     for op in operations:
         op_id = str(op.get("operation_id") or "").strip()
         op_type = str(op.get("operation_type") or "").strip().upper()
@@ -287,6 +290,26 @@ async def process_sync_operations(
             )
 
         results.append(outcome)
+        if outcome["status"] == "applied":
+            any_applied = True
+            ent = outcome.get("entity")
+            if isinstance(ent, dict) and ent.get("file_path"):
+                dirty_paths.add(str(ent["file_path"]))
+            else:
+                dirty_paths.add(None)
+
+    if any_applied:
+        try:
+            from pathlib import Path
+            from src.core.events import SyncEvent
+            from src.core.queue import ui_update_queue
+
+            for p in dirty_paths or {None}:
+                await ui_update_queue.put(
+                    SyncEvent(path=Path(p) if p else None, source="mobile")
+                )
+        except Exception:
+            pass
 
     status_summary = await get_sync_status()
     return {

@@ -419,7 +419,7 @@ object LarperNotificationScheduler {
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "LARPER_IMMEDIATE_BG_SYNC",
-                ExistingWorkPolicy.KEEP,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 req
             )
             true
@@ -612,7 +612,7 @@ class LarperNotificationReceiver : BroadcastReceiver() {
                 val localId = intent.getStringExtra(LarperNotificationScheduler.EXTRA_LOCAL_ID) ?: return
                 val notifId = intent.getIntExtra(LarperNotificationScheduler.EXTRA_NOTIF_ID, -1)
                 if (notifId >= 0) mgr.cancel(notifId)
-                LarperWidgetPrefs.recordPendingToggle(context, localId)
+                LarperWidgetPrefs.recordPendingToggle(context, localId, explicitDone = true)
                 LarperWidgetPrefs.updateAllWidgets(context)
                 LarperNotificationScheduler.enqueueImmediateBackgroundSync(context)
             }

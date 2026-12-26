@@ -232,6 +232,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [outbox, setOutbox] = useState<OutboxOperation[]>([]);
+  const outboxRef = useRef<OutboxOperation[]>(outbox);
+  outboxRef.current = outbox;
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [dataVersion, setDataVersion] = useState(0);
   const [appStateStatus, setAppStateStatus] = useState(AppState.currentState);
@@ -372,7 +374,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     for (const action of actions) {
       try {
         if (action.type === "toggle") {
-          await repo.toggleTaskCompleteOffline(action.localId);
+          await repo.toggleTaskCompleteOffline(action.localId, action.isDone);
           mutated = true;
         } else if (action.type === "snooze_today") {
           await repo.rescheduleTaskTodayOffline(action.localId);
@@ -413,9 +415,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         const widgetResult = await drainPendingWidgetActions();
         const res = await engine.syncAll({
-          ignoreBackoff: options?.ignoreBackoff ?? widgetResult.forcePull,
+          ignoreBackoff: Boolean(
+            options?.ignoreBackoff || widgetResult.forcePull || widgetResult.mutated
+          ),
           pullRemote: options?.pullRemote,
-          forcePull: options?.forcePull || widgetResult.forcePull,
+          forcePull: Boolean(options?.forcePull || widgetResult.forcePull),
         });
         if (res.skippedReason === "offline" || res.error) {
           setIsServerReachable(false);
@@ -469,7 +473,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     pushDebounceRef.current = setTimeout(() => {
       pushDebounceRef.current = null;
       void triggerSync({ ignoreBackoff: true, pullRemote: false, silent: true });
-    }, 350);
+    }, 50);
   }, [triggerSync]);
 
   useEffect(() => {
@@ -688,6 +692,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             forcePull: false,
             silent: true,
           });
+        }
+      } else if (nextState !== "active" && prevState === "active") {
+        const hadPendingTimer = Boolean(pushDebounceRef.current);
+        if (pushDebounceRef.current) {
+          clearTimeout(pushDebounceRef.current);
+          pushDebounceRef.current = null;
+        }
+        const hasPendingOps = outboxRef.current.some((op) => op.status !== "conflict");
+        if ((hadPendingTimer || hasPendingOps) && clientRef.current) {
+          void triggerSync({
+            ignoreBackoff: true,
+            pullRemote: false,
+            silent: true,
+          });
+          void triggerAndroidBackgroundSyncNow();
         }
       }
     });

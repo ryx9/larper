@@ -71,7 +71,12 @@ export async function consumePendingWidgetActions(): Promise<WidgetPendingAction
           const rec = item as Record<string, unknown>;
           const ts = typeof rec.ts === "number" ? rec.ts : Date.now();
           if (rec.type === "toggle" && typeof rec.localId === "string") {
-            actions.push({ type: "toggle", localId: rec.localId, ts });
+            actions.push({
+              type: "toggle",
+              localId: rec.localId,
+              isDone: typeof rec.isDone === "boolean" ? rec.isDone : undefined,
+              ts,
+            });
           } else if (rec.type === "snooze_today" && typeof rec.localId === "string") {
             actions.push({ type: "snooze_today", localId: rec.localId, ts });
           } else if (rec.type === "snooze_tomorrow" && typeof rec.localId === "string") {

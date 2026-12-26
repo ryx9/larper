@@ -72,7 +72,7 @@ export default function SettingsScreen() {
     updateBgSyncSettings,
   } = useApp();
 
-  const appVersion = Constants.expoConfig?.version ?? "1.0.10";
+  const appVersion = Constants.expoConfig?.version ?? "1.0.11";
 
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
   const [apiToken, setApiToken] = useState(settings.apiToken);

@@ -118,12 +118,8 @@ export async function runHeadlessBackgroundSync(): Promise<BackgroundTask.Backgr
     repository = new LarperRepository(db);
 
     const bgSettings = await loadBackgroundSyncSettings(repository);
-    if (!bgSettings.enabled) {
-      await recordBackgroundRun(repository, "skipped", "Background sync disabled", null);
-      return BackgroundTask.BackgroundTaskResult.Success;
-    }
 
-    // Drain any widget/notification actions even if offline so SQLite + widgets stay fresh
+    // Always drain explicit widget/notification actions even if periodic background sync is disabled
     const pendingActions = await consumePendingWidgetActions();
     let mutatedFromWidget = false;
     let forcePullFromWidget = false;
@@ -131,7 +127,7 @@ export async function runHeadlessBackgroundSync(): Promise<BackgroundTask.Backgr
     for (const action of pendingActions) {
       try {
         if (action.type === "toggle") {
-          await repository.toggleTaskCompleteOffline(action.localId);
+          await repository.toggleTaskCompleteOffline(action.localId, action.isDone);
           mutatedFromWidget = true;
         } else if (action.type === "snooze_today") {
           await repository.rescheduleTaskTodayOffline(action.localId);
@@ -145,6 +141,11 @@ export async function runHeadlessBackgroundSync(): Promise<BackgroundTask.Backgr
       } catch {
         // Task might no longer exist locally
       }
+    }
+
+    if (!bgSettings.enabled && !mutatedFromWidget && !forcePullFromWidget) {
+      await recordBackgroundRun(repository, "skipped", "Background sync disabled", null);
+      return BackgroundTask.BackgroundTaskResult.Success;
     }
 
     let isOnline = true;
