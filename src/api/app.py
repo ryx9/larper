@@ -17,6 +17,7 @@ async def _start_background_workers() -> list[asyncio.Task]:
     from src.core.watchdog import start_watchdog
     from src.ingestion.sync_worker import sync_worker
     from src.ingestion.worker import ingestion_worker
+    from src.services.notifications_service import notification_worker
 
     async def _parser_runner() -> None:
         from src.ingestion.parser import parser_worker
@@ -42,6 +43,7 @@ async def _start_background_workers() -> list[asyncio.Task]:
         asyncio.create_task(start_watchdog(), name="api-watchdog"),
         asyncio.create_task(ingestion_worker(), name="api-ingestion"),
         asyncio.create_task(sync_worker(), name="api-todoist-sync"),
+        asyncio.create_task(notification_worker(), name="api-notifications"),
         asyncio.create_task(_parser_runner(), name="api-parser"),
         asyncio.create_task(_preload_runner(), name="api-preload"),
     ]

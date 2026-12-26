@@ -239,7 +239,43 @@ object LarperWidgetPrefs {
         }
     }
 
-    private fun snoozeTaskInArray(arr: JSONArray?, localId: String, todayIso: String): Boolean {
+    fun recordPendingSnoozeTomorrow(context: Context, localId: String) {
+        val obj = JSONObject()
+        obj.put("type", "snooze_tomorrow")
+        obj.put("localId", localId)
+        obj.put("ts", System.currentTimeMillis())
+        appendPendingAction(context, obj)
+
+        val snap = getSnapshot(context)
+        if (snap != null) {
+            val cal = java.util.Calendar.getInstance()
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            val tomorrowIso = String.format(
+                java.util.Locale.US,
+                "%04d-%02d-%02d",
+                cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.MONTH) + 1,
+                cal.get(java.util.Calendar.DAY_OF_MONTH)
+            )
+            val changed = snoozeTaskInArray(snap.optJSONArray("tasks"), localId, tomorrowIso, "Tomorrow") ||
+                snoozeTaskInArray(snap.optJSONArray("allTasks"), localId, tomorrowIso, "Tomorrow")
+            if (changed) {
+                val stats = snap.optJSONObject("stats")
+                if (stats != null) {
+                    stats.put("overdueCount", (stats.optInt("overdueCount", 0) - 1).coerceAtLeast(0))
+                    stats.put("pendingSyncCount", stats.optInt("pendingSyncCount", 0) + 1)
+                }
+            }
+            saveSnapshot(context, snap.toString())
+        }
+    }
+
+    private fun snoozeTaskInArray(
+        arr: JSONArray?,
+        localId: String,
+        targetIso: String,
+        label: String = "Today"
+    ): Boolean {
         if (arr == null) return false
         var changed = false
         for (i in 0 until arr.length()) {
@@ -247,9 +283,11 @@ object LarperWidgetPrefs {
             if (item.optString("local_id") == localId) {
                 if (item.optBoolean("is_overdue", false)) changed = true
                 item.put("is_overdue", false)
-                item.put("due_label", "Today")
-                if (todayIso.isNotBlank()) {
-                    item.put("due_date", todayIso)
+                item.put("due_label", label)
+                if (targetIso.isNotBlank()) {
+                    val prevDue = item.optString("due_date", "")
+                    val suffix = if (prevDue.length > 10) prevDue.substring(10) else ""
+                    item.put("due_date", targetIso + suffix)
                 }
             }
         }
@@ -874,6 +912,25 @@ class LarperTasksWidgetProvider : AppWidgetProvider() {
             ACTION_SYNC_NOW -> {
                 LarperWidgetPrefs.recordPendingSyncNow(context)
                 LarperWidgetPrefs.updateAllWidgets(context)
+                try {
+                    val data = androidx.work.Data.Builder()
+                        .putString("appScopeKey", context.packageName)
+                        .build()
+                    val constraints = androidx.work.Constraints.Builder()
+                        .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                        .build()
+                    val req = androidx.work.OneTimeWorkRequestBuilder<expo.modules.backgroundtask.BackgroundTaskWork>()
+                        .setInputData(data)
+                        .setConstraints(constraints)
+                        .build()
+                    androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+                        "LARPER_IMMEDIATE_BG_SYNC",
+                        androidx.work.ExistingWorkPolicy.KEEP,
+                        req
+                    )
+                } catch (_: Throwable) {
+                    // Falls back to draining on next scheduled sync or app open
+                }
             }
         }
     }

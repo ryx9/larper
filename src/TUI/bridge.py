@@ -492,11 +492,18 @@ async def _run_bridge(*, with_api: bool | None = None) -> None:
         await db_task
         await sync_worker()
 
+    async def _start_notifications_bg():
+        from src.services.notifications_service import notification_worker
+
+        await db_task
+        await notification_worker()
+
     bg_tasks = [
         db_task,
         asyncio.create_task(_start_watchdog_bg(), name="watchdog"),
         asyncio.create_task(_start_ingestion_bg(), name="ingestion"),
         asyncio.create_task(_start_sync_bg(), name="todoist-sync"),
+        asyncio.create_task(_start_notifications_bg(), name="notifications"),
         asyncio.create_task(_after_db(_start_parser_worker), name="parser"),
         asyncio.create_task(_start_preload(), name="preload"),
         asyncio.create_task(_watch_ui_queue(), name="ui-queue-watch"),

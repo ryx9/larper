@@ -844,6 +844,23 @@ export class LarperRepository {
     return this.updateTaskOffline(existing.local_id, { due_date: nextDue }, "UPDATE_TASK");
   }
 
+  async rescheduleTaskTomorrowOffline(
+    idOrLocalId: string | number,
+    now = new Date()
+  ): Promise<{ task: LocalTask; operation: OutboxOperation }> {
+    const existing = await this.getTaskById(idOrLocalId);
+    if (!existing) {
+      throw new Error(`Task not found: ${idOrLocalId}`);
+    }
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const timeSuffix =
+      existing.due_date && existing.due_date.length > 10
+        ? existing.due_date.slice(10)
+        : "";
+    const nextDue = `${todayIsoDate(tomorrow)}${timeSuffix}`;
+    return this.updateTaskOffline(existing.local_id, { due_date: nextDue }, "UPDATE_TASK");
+  }
+
   async deleteTaskOffline(idOrLocalId: string | number): Promise<void> {
     const existing = await this.getTaskById(idOrLocalId);
     if (!existing) return;

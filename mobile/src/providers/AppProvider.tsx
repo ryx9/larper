@@ -23,7 +23,36 @@ import {
 import { parsePairingPayload } from "@/api/pairing";
 import { LarperRepository } from "@/db/repository";
 import { getMobileDatabase } from "@/db/storage";
-import { registerBackgroundSyncAsync } from "@/sync/backgroundSync";
+import {
+  cancelAllAndroidNotifications,
+  getAndroidNotificationPermissions,
+  openAndroidBatterySettings,
+  openAndroidExactAlarmSettings,
+  openAndroidNotificationSettings,
+  requestAndroidNotificationPermission,
+  sendAndroidTestNotification,
+  syncAndroidNotificationSchedule,
+  triggerAndroidBackgroundSyncNow,
+} from "@/notifications/nativeBridge";
+import {
+  buildNotificationSchedulePayload,
+  loadNotificationSettings,
+  saveNotificationSettings,
+} from "@/notifications/scheduler";
+import {
+  type BackgroundSyncSettings,
+  type BackgroundSyncStatusInfo,
+  DEFAULT_BACKGROUND_SYNC_SETTINGS,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  type NotificationPermissionStatus,
+  type NotificationSettings,
+} from "@/notifications/types";
+import {
+  loadBackgroundSyncSettings,
+  loadBackgroundSyncStatus,
+  registerBackgroundSyncAsync,
+  saveBackgroundSyncSettings,
+} from "@/sync/backgroundSync";
 import { SyncEngine, type SyncRunSummary } from "@/sync/syncEngine";
 import { PALETTES, type ThemeMode, type ThemePalette } from "@/theme/tokens";
 import type {
@@ -72,6 +101,10 @@ interface AppContextValue {
   widgetConfigs: AllWidgetConfigs;
   widgetSnapshot: WidgetSyncSnapshot | null;
   systemDynamicPalette: SystemDynamicPalette | null;
+  notificationSettings: NotificationSettings;
+  notificationPermissions: NotificationPermissionStatus;
+  bgSyncSettings: BackgroundSyncSettings;
+  bgSyncStatus: BackgroundSyncStatusInfo;
   setThemeMode: (mode: ThemeMode) => Promise<void>;
   updateWidgetConfigs: (
     updater:
@@ -79,6 +112,24 @@ interface AppContextValue {
       | ((prev: AllWidgetConfigs) => AllWidgetConfigs)
   ) => Promise<void>;
   refreshSystemDynamicPalette: () => Promise<SystemDynamicPalette | null>;
+  updateNotificationSettings: (
+    updater:
+      | NotificationSettings
+      | ((prev: NotificationSettings) => NotificationSettings)
+  ) => Promise<void>;
+  refreshNotificationPermissions: () => Promise<NotificationPermissionStatus>;
+  requestNotificationPermission: () => Promise<boolean>;
+  openExactAlarmSettings: () => Promise<void>;
+  openBatterySettings: () => Promise<void>;
+  openNotificationSettings: () => Promise<void>;
+  sendTestNotification: () => Promise<boolean>;
+  updateBgSyncSettings: (
+    updater:
+      | BackgroundSyncSettings
+      | ((prev: BackgroundSyncSettings) => BackgroundSyncSettings)
+  ) => Promise<void>;
+  refreshBgSyncStatus: () => Promise<void>;
+  triggerBackgroundSyncNow: () => Promise<boolean>;
   applyPairingPayload: (rawPayload: string) => Promise<{
     ok: boolean;
     message: string;
@@ -195,6 +246,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const [systemDynamicPalette, setSystemDynamicPalette] =
     useState<SystemDynamicPalette | null>(null);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(
+    DEFAULT_NOTIFICATION_SETTINGS
+  );
+  const notifSettingsRef = useRef(notificationSettings);
+  notifSettingsRef.current = notificationSettings;
+
+  const [notificationPermissions, setNotificationPermissions] =
+    useState<NotificationPermissionStatus>({
+      notificationsGranted: true,
+      exactAlarmsAllowed: true,
+      ignoringBatteryOptimizations: true,
+    });
+
+  const [bgSyncSettings, setBgSyncSettings] = useState<BackgroundSyncSettings>(
+    DEFAULT_BACKGROUND_SYNC_SETTINGS
+  );
+  const bgSyncSettingsRef = useRef(bgSyncSettings);
+  bgSyncSettingsRef.current = bgSyncSettings;
+
+  const [bgSyncStatus, setBgSyncStatus] = useState<BackgroundSyncStatusInfo>({
+    lastRunAt: null,
+    status: "idle",
+    summary: null,
+    error: null,
+    registered: false,
+  });
 
   const suppressAutoSyncOnceRef = useRef(false);
   const didInitRef = useRef(false);
@@ -299,6 +376,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           mutated = true;
         } else if (action.type === "snooze_today") {
           await repo.rescheduleTaskTodayOffline(action.localId);
+          mutated = true;
+        } else if (action.type === "snooze_tomorrow") {
+          await repo.rescheduleTaskTomorrowOffline(action.localId);
           mutated = true;
         } else if (action.type === "sync_now") {
           forcePull = true;
@@ -424,6 +504,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return pal;
   }, []);
 
+  const refreshNotificationPermissions = useCallback(async () => {
+    const perms = await getAndroidNotificationPermissions();
+    setNotificationPermissions(perms);
+    return perms;
+  }, []);
+
+  const refreshBgSyncStatus = useCallback(async () => {
+    const repo = repoRef.current;
+    if (!repo) return;
+    try {
+      const info = await loadBackgroundSyncStatus(repo);
+      setBgSyncStatus(info);
+    } catch {
+      // Ignore transient status lookup failures
+    }
+  }, []);
+
   // Initialize SQLite, SecureStore settings, Widget configs, and Theme once on mount
   useEffect(() => {
     let mounted = true;
@@ -444,12 +541,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         applyNativeWindColorScheme(loadedTheme);
         setSystemDynamicPalette(sysPal);
 
-        const [ops, confs, meta, loadedWidgetConfigs, counts] = await Promise.all([
+        const [
+          ops,
+          confs,
+          meta,
+          loadedWidgetConfigs,
+          counts,
+          loadedNotifSettings,
+          loadedBgSettings,
+          loadedBgStatus,
+          notifPerms,
+        ] = await Promise.all([
           repo.listOutboxOperations(),
           repo.listConflicts(),
           repo.getAllSyncMetadata(),
           loadWidgetConfigs(repo),
           repo.countCachedEntities(),
+          loadNotificationSettings(repo),
+          loadBackgroundSyncSettings(repo),
+          loadBackgroundSyncStatus(repo),
+          getAndroidNotificationPermissions(),
         ]);
         if (!mounted) return;
         setOutbox(ops);
@@ -458,10 +569,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLastSyncError(meta.last_sync_error || null);
         setWidgetConfigs(loadedWidgetConfigs);
         setCachedCounts(counts);
+        setNotificationSettings(loadedNotifSettings);
+        setBgSyncSettings(loadedBgSettings);
+        setBgSyncStatus(loadedBgStatus);
+        setNotificationPermissions(notifPerms);
         setInitError(null);
 
         await processNativeWidgetToggles();
-        void registerBackgroundSyncAsync();
+        const registered = await registerBackgroundSyncAsync({
+          enabled: loadedBgSettings.enabled,
+          intervalMinutes: loadedBgSettings.intervalMinutes,
+          repository: repo,
+        });
+        if (mounted) {
+          setBgSyncStatus((prev) => ({ ...prev, registered }));
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to initialize local database";
         console.error("Failed to initialize AppProvider:", err);
@@ -514,6 +636,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     settings.serverUrl,
   ]);
 
+  // Keep Android due-task notification alarms synchronized with local SQLite & settings
+  useEffect(() => {
+    if (!ready || !repository) return;
+    let active = true;
+    void (async () => {
+      try {
+        if (!notificationSettings.enabled) {
+          await cancelAllAndroidNotifications();
+          return;
+        }
+        const allTasks = await repository.listTasks({ status: "all" });
+        if (!active) return;
+        const payload = buildNotificationSchedulePayload(allTasks, notificationSettings);
+        await syncAndroidNotificationSchedule(payload);
+      } catch (err) {
+        console.error("Failed to sync notification schedule:", err);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [ready, repository, notificationSettings, dataVersion]);
+
   // Trigger initial sync once ready & configured
   useEffect(() => {
     if (ready && settings.serverUrl && syncEngine) {
@@ -533,6 +678,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAppStateStatus(nextState);
       if (nextState === "active" && prevState !== "active") {
         void refreshSystemDynamicPalette();
+        void refreshNotificationPermissions();
+        void refreshBgSyncStatus();
         void processNativeWidgetToggles();
         if (clientRef.current) {
           void triggerSync({
@@ -545,7 +692,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => sub.remove();
-  }, [triggerSync, processNativeWidgetToggles, refreshSystemDynamicPalette]);
+  }, [
+    triggerSync,
+    processNativeWidgetToggles,
+    refreshSystemDynamicPalette,
+    refreshNotificationPermissions,
+    refreshBgSyncStatus,
+  ]);
 
   // Listen to Expo Network connectivity transitions (ignore redundant VPN capability events)
   useEffect(() => {
@@ -869,6 +1022,91 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [refreshLocalState]
   );
 
+  const updateNotificationSettings = useCallback(
+    async (
+      updater:
+        | NotificationSettings
+        | ((prev: NotificationSettings) => NotificationSettings)
+    ) => {
+      const next =
+        typeof updater === "function" ? updater(notifSettingsRef.current) : updater;
+      notifSettingsRef.current = next;
+      setNotificationSettings(next);
+      const repo = repoRef.current;
+      if (repo) {
+        try {
+          const saved = await saveNotificationSettings(repo, next);
+          notifSettingsRef.current = saved;
+          setNotificationSettings(saved);
+        } catch (err) {
+          console.error("Failed to save notification settings:", err);
+        }
+      }
+    },
+    []
+  );
+
+  const requestNotificationPermission = useCallback(async () => {
+    const granted = await requestAndroidNotificationPermission();
+    await refreshNotificationPermissions();
+    return granted;
+  }, [refreshNotificationPermissions]);
+
+  const openExactAlarmSettings = useCallback(async () => {
+    await openAndroidExactAlarmSettings();
+  }, []);
+
+  const openBatterySettings = useCallback(async () => {
+    await openAndroidBatterySettings();
+  }, []);
+
+  const openNotificationSettings = useCallback(async () => {
+    await openAndroidNotificationSettings();
+  }, []);
+
+  const sendTestNotification = useCallback(async () => {
+    return sendAndroidTestNotification();
+  }, []);
+
+  const updateBgSyncSettings = useCallback(
+    async (
+      updater:
+        | BackgroundSyncSettings
+        | ((prev: BackgroundSyncSettings) => BackgroundSyncSettings)
+    ) => {
+      const next =
+        typeof updater === "function" ? updater(bgSyncSettingsRef.current) : updater;
+      bgSyncSettingsRef.current = next;
+      setBgSyncSettings(next);
+      const repo = repoRef.current;
+      if (repo) {
+        try {
+          const saved = await saveBackgroundSyncSettings(repo, next);
+          bgSyncSettingsRef.current = saved;
+          setBgSyncSettings(saved);
+          const registered = await registerBackgroundSyncAsync({
+            enabled: saved.enabled,
+            intervalMinutes: saved.intervalMinutes,
+            forceReregister: true,
+            repository: repo,
+          });
+          setBgSyncStatus((prev) => ({ ...prev, registered }));
+        } catch (err) {
+          console.error("Failed to save background sync settings:", err);
+        }
+      }
+    },
+    []
+  );
+
+  const triggerBackgroundSyncNow = useCallback(async () => {
+    const ok = await triggerAndroidBackgroundSyncNow();
+    if (!ok) {
+      await triggerSync({ ignoreBackoff: true, pullRemote: true, forcePull: true });
+    }
+    return ok;
+  }, [triggerSync]);
+
   const pendingCount = useMemo(
     () => outbox.filter((o) => o.status !== "conflict").length,
     [outbox]
@@ -898,9 +1136,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       widgetConfigs,
       widgetSnapshot,
       systemDynamicPalette,
+      notificationSettings,
+      notificationPermissions,
+      bgSyncSettings,
+      bgSyncStatus,
       setThemeMode,
       updateWidgetConfigs,
       refreshSystemDynamicPalette,
+      updateNotificationSettings,
+      refreshNotificationPermissions,
+      requestNotificationPermission,
+      openExactAlarmSettings,
+      openBatterySettings,
+      openNotificationSettings,
+      sendTestNotification,
+      updateBgSyncSettings,
+      refreshBgSyncStatus,
+      triggerBackgroundSyncNow,
       applyPairingPayload,
       updateConnectionSettings,
       testServerConnection,
@@ -938,9 +1190,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       widgetConfigs,
       widgetSnapshot,
       systemDynamicPalette,
+      notificationSettings,
+      notificationPermissions,
+      bgSyncSettings,
+      bgSyncStatus,
       setThemeMode,
       updateWidgetConfigs,
       refreshSystemDynamicPalette,
+      updateNotificationSettings,
+      refreshNotificationPermissions,
+      requestNotificationPermission,
+      openExactAlarmSettings,
+      openBatterySettings,
+      openNotificationSettings,
+      sendTestNotification,
+      updateBgSyncSettings,
+      refreshBgSyncStatus,
+      triggerBackgroundSyncNow,
       applyPairingPayload,
       updateConnectionSettings,
       testServerConnection,

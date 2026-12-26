@@ -74,6 +74,8 @@ export async function consumePendingWidgetActions(): Promise<WidgetPendingAction
             actions.push({ type: "toggle", localId: rec.localId, ts });
           } else if (rec.type === "snooze_today" && typeof rec.localId === "string") {
             actions.push({ type: "snooze_today", localId: rec.localId, ts });
+          } else if (rec.type === "snooze_tomorrow" && typeof rec.localId === "string") {
+            actions.push({ type: "snooze_tomorrow", localId: rec.localId, ts });
           } else if (rec.type === "sync_now") {
             actions.push({ type: "sync_now", ts });
           }

@@ -26,6 +26,9 @@ const LARPER_PROGUARD_BLOCK = `${BEGIN_MARKER}
 -keep class expo.modules.adapters.react.apploader.RNHeadlessAppLoader {
   *;
 }
+-keep class expo.modules.backgroundtask.BackgroundTaskWork {
+  *;
+}
 ${END_MARKER}`;
 
 function escapeRegExp(value) {

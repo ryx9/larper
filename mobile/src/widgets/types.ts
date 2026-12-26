@@ -25,6 +25,7 @@ export type WidgetPreviewSize = "2x2" | "4x2" | "4x3" | "4x4";
 export type WidgetPendingAction =
   | { type: "toggle"; localId: string; ts: number }
   | { type: "snooze_today"; localId: string; ts: number }
+  | { type: "snooze_tomorrow"; localId: string; ts: number }
   | { type: "sync_now"; ts: number };
 
 export interface SystemDynamicPalette {

@@ -174,6 +174,19 @@ async def _create_api_tokens_table(conn: aiosqlite.Connection) -> None:
     """)
 
 
+async def _create_task_notifications_table(conn: aiosqlite.Connection) -> None:
+    """Track dispatched desktop notifications to prevent duplicates across processes."""
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS task_notifications (
+            task_id INTEGER NOT NULL,
+            due_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            notified_at DATETIME NOT NULL,
+            PRIMARY KEY (task_id, due_key, kind)
+        )
+    """)
+
+
 async def _create_indices(conn: aiosqlite.Connection) -> None:
     """Create all indices for query performance."""
     indices = [
@@ -209,6 +222,7 @@ async def init_db() -> None:
         await _create_sync_operations_table(conn)
         await _create_sync_log_table(conn)
         await _create_api_tokens_table(conn)
+        await _create_task_notifications_table(conn)
         await _create_block_references_table(conn)
         await _create_block_tags_table(conn)
         await _create_indices(conn)

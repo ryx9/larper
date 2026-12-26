@@ -123,6 +123,7 @@ async def async_main(*, with_api: bool | None = None) -> None:
     from src.ingestion.db import init_db
     from src.ingestion.sync_worker import sync_worker
     from src.ingestion.worker import ingestion_worker
+    from src.services.notifications_service import notification_worker
     from src.TUI.app import DevWorkspaceApp
 
     # ------------------------------------------------------------------
@@ -141,10 +142,11 @@ async def async_main(*, with_api: bool | None = None) -> None:
     watchdog_task = asyncio.create_task(start_watchdog(), name="watchdog")
     ingestion_task = asyncio.create_task(_after_db(ingestion_worker), name="ingestion")
     sync_task = asyncio.create_task(_after_db(sync_worker), name="todoist-sync")
+    notify_task = asyncio.create_task(_after_db(notification_worker), name="notifications")
     parser_task = asyncio.create_task(_after_db(_start_parser_worker), name="parser")
     preload_task = asyncio.create_task(_start_preload(), name="preload")
 
-    bg_tasks = [init_task, watchdog_task, ingestion_task, sync_task, parser_task, preload_task]
+    bg_tasks = [init_task, watchdog_task, ingestion_task, sync_task, notify_task, parser_task, preload_task]
     enable_api = with_api if with_api is not None else getattr(settings, "API_ENABLED", True)
     if enable_api:
         bg_tasks.append(

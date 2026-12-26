@@ -2,7 +2,7 @@
   "expo": {
     "name": "LARPer",
     "slug": "larper-mobile",
-    "version": "1.0.9",
+    "version": "1.0.10",
     "scheme": "larper",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "com.larper.mobile",
-      "versionCode": 10,
+      "versionCode": 11,
       "adaptiveIcon": {
         "backgroundColor": "#141516",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -39,6 +39,7 @@
         }
       ],
       "./plugins/withLarperWidgets",
+      "./plugins/withLarperNotifications",
       "./plugins/withReleaseProguardRules"
     ]
   }

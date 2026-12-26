@@ -56,6 +56,15 @@ class Settings(BaseSettings):
     ENABLE_GRAPH_EXPANSION: bool = True
     RAG_DEFAULT_K: int = 6
 
+    # ── Notifications (desktop due/overdue reminders) ─────────────────────────
+    NOTIFICATIONS_ENABLED: bool = True
+    NOTIFICATION_CHECK_INTERVAL_SECONDS: int = 60
+    NOTIFICATION_DEFAULT_HOUR: int = 9
+    NOTIFICATION_DEFAULT_MINUTE: int = 0
+    NOTIFICATION_LEAD_MINUTES: int = 0
+    NOTIFICATION_OVERDUE_ENABLED: bool = True
+    NOTIFICATION_OVERDUE_DIGEST_HOUR: int = 9
+
     # ── Mobile / FastAPI companion server ─────────────────────────────────────
     API_HOST: str = "127.0.0.1"
     API_PORT: int = 8765

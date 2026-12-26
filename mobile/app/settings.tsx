@@ -3,6 +3,7 @@ import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
+  Bell,
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
@@ -21,7 +22,7 @@ import {
   X,
 } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
+import { Alert, Modal, Pressable, ScrollView, Switch, View } from "react-native";
 
 import { isTailscaleHttpsUrl } from "@/api/credentials";
 import { parsePairingPayload } from "@/api/pairing";
@@ -53,14 +54,25 @@ export default function SettingsScreen() {
     conflicts,
     themeMode,
     palette,
+    notificationSettings,
+    notificationPermissions,
+    bgSyncSettings,
+    bgSyncStatus,
     setThemeMode,
     updateConnectionSettings,
     applyPairingPayload,
     testServerConnection,
     triggerSync,
+    updateNotificationSettings,
+    requestNotificationPermission,
+    openExactAlarmSettings,
+    openBatterySettings,
+    openNotificationSettings,
+    sendTestNotification,
+    updateBgSyncSettings,
   } = useApp();
 
-  const appVersion = Constants.expoConfig?.version ?? "1.0.9";
+  const appVersion = Constants.expoConfig?.version ?? "1.0.10";
 
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
   const [apiToken, setApiToken] = useState(settings.apiToken);
@@ -650,6 +662,155 @@ export default function SettingsScreen() {
         </View>
       </Card>
 
+      {/* Notifications */}
+      <Card className="gap-3">
+        <CardHeader className="mb-0">
+          <View className="flex-row items-center gap-2">
+            <Bell size={17} color={palette.sage} />
+            <Text variant="h2">Task Reminders</Text>
+          </View>
+          <Switch
+            value={notificationSettings.enabled}
+            onValueChange={(enabled) => {
+              if (enabled && !notificationPermissions.notificationsGranted) {
+                void requestNotificationPermission().then((granted) => {
+                  if (granted) {
+                    void updateNotificationSettings((prev) => ({ ...prev, enabled: true }));
+                  } else {
+                    Alert.alert(
+                      "Notifications Disabled",
+                      "Allow notifications in Android settings to receive due-task reminders.",
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Open Settings", onPress: () => void openNotificationSettings() },
+                      ]
+                    );
+                  }
+                });
+                return;
+              }
+              void updateNotificationSettings((prev) => ({ ...prev, enabled }));
+            }}
+            trackColor={{ false: palette.border, true: palette.sage }}
+            thumbColor="#FFFFFF"
+          />
+        </CardHeader>
+
+        {!notificationPermissions.notificationsGranted ? (
+          <View className="flex-row items-center justify-between gap-2 rounded-xl border border-amber/40 bg-amber-soft px-3 py-2.5">
+            <Text variant="caption" className="flex-1 text-amber">
+              Notification permission is off.
+            </Text>
+            <Button
+              label="Allow"
+              size="sm"
+              variant="primary"
+              onPress={() => void requestNotificationPermission()}
+            />
+          </View>
+        ) : null}
+
+        {notificationSettings.enabled ? (
+          <View className="gap-3">
+            <View className="gap-1.5">
+              <Text variant="label">Daily time for date-only tasks</Text>
+              <View className="flex-row flex-wrap gap-2">
+                {[
+                  { hour: 8, label: "8 AM" },
+                  { hour: 9, label: "9 AM" },
+                  { hour: 10, label: "10 AM" },
+                  { hour: 12, label: "12 PM" },
+                  { hour: 18, label: "6 PM" },
+                ].map((item) => (
+                  <Chip
+                    key={item.hour}
+                    label={item.label}
+                    selected={notificationSettings.defaultHour === item.hour}
+                    onPress={() =>
+                      void updateNotificationSettings((prev) => ({
+                        ...prev,
+                        defaultHour: item.hour,
+                        defaultMinute: 0,
+                      }))
+                    }
+                  />
+                ))}
+              </View>
+            </View>
+
+            <View className="gap-1.5">
+              <Text variant="label">Remind before timed tasks</Text>
+              <View className="flex-row flex-wrap gap-2">
+                {[
+                  { min: 0, label: "At due time" },
+                  { min: 5, label: "5m" },
+                  { min: 15, label: "15m" },
+                  { min: 30, label: "30m" },
+                  { min: 60, label: "1h" },
+                ].map((item) => (
+                  <Chip
+                    key={item.min}
+                    label={item.label}
+                    selected={notificationSettings.leadMinutes === item.min}
+                    onPress={() =>
+                      void updateNotificationSettings((prev) => ({
+                        ...prev,
+                        leadMinutes: item.min,
+                      }))
+                    }
+                  />
+                ))}
+              </View>
+            </View>
+
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="flex-1">
+                <Text className="text-sm font-medium text-ink">Daily overdue summary</Text>
+                <Text variant="caption">One grouped reminder each morning</Text>
+              </View>
+              <Switch
+                value={notificationSettings.overdueEnabled}
+                onValueChange={(overdueEnabled) =>
+                  void updateNotificationSettings((prev) => ({ ...prev, overdueEnabled }))
+                }
+                trackColor={{ false: palette.border, true: palette.sage }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            {!notificationPermissions.exactAlarmsAllowed ? (
+              <Pressable
+                onPress={() => void openExactAlarmSettings()}
+                className="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3 py-2.5 active:opacity-80"
+              >
+                <Text variant="caption" className="flex-1 text-secondary">
+                  Exact alarms are off — reminders may arrive a few minutes late.
+                </Text>
+                <Text className="text-xs font-semibold text-sage">Enable</Text>
+              </Pressable>
+            ) : null}
+
+            <Button
+              label="Send test notification"
+              variant="secondary"
+              size="sm"
+              onPress={() => {
+                void sendTestNotification().then((ok) => {
+                  if (!ok) {
+                    Alert.alert(
+                      "Could not send notification",
+                      "Check that notifications are allowed for LARPer in Android settings."
+                    );
+                  }
+                });
+              }}
+            />
+          </View>
+        ) : (
+          <Text variant="caption">Task reminders are paused on this phone.</Text>
+        )}
+      </Card>
+
       {/* Conflicts */}
       {conflicts.length > 0 ? (
         <View className="gap-2.5">
@@ -682,9 +843,6 @@ export default function SettingsScreen() {
           <Text variant="caption">
             On device: {cachedCounts.notes} notes • {cachedCounts.tasks} tasks
           </Text>
-          <Text variant="caption">
-            Auto-syncs every 15s while open and periodically in the background.
-          </Text>
           {isSyncing && syncStage ? (
             <Text variant="caption" className="text-sage">
               Status: {syncStage}
@@ -701,6 +859,69 @@ export default function SettingsScreen() {
             <Text variant="caption" className="text-danger">
               Last error: {lastSyncError}
             </Text>
+          ) : null}
+        </View>
+
+        <View className="gap-2.5 border-t border-border pt-3">
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="flex-1">
+              <Text className="text-sm font-medium text-ink">Background sync</Text>
+              <Text variant="caption">
+                {bgSyncSettings.enabled
+                  ? bgSyncStatus.lastRunAt
+                    ? `Last run ${formatRelativeTime(bgSyncStatus.lastRunAt)}${
+                        bgSyncStatus.summary ? ` • ${bgSyncStatus.summary}` : ""
+                      }`
+                    : bgSyncStatus.registered
+                    ? "Scheduled when connected"
+                    : "Waiting to schedule"
+                  : "Paused while app is closed"}
+              </Text>
+            </View>
+            <Switch
+              value={bgSyncSettings.enabled}
+              onValueChange={(enabled) =>
+                void updateBgSyncSettings((prev) => ({ ...prev, enabled }))
+              }
+              trackColor={{ false: palette.border, true: palette.sage }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          {bgSyncSettings.enabled ? (
+            <>
+              <View className="flex-row flex-wrap gap-2">
+                {([15, 30, 60, 120, 360] as const).map((mins) => (
+                  <Chip
+                    key={mins}
+                    label={mins < 60 ? `${mins}m` : `${mins / 60}h`}
+                    selected={bgSyncSettings.intervalMinutes === mins}
+                    onPress={() =>
+                      void updateBgSyncSettings((prev) => ({
+                        ...prev,
+                        intervalMinutes: mins,
+                      }))
+                    }
+                  />
+                ))}
+              </View>
+              {bgSyncStatus.status === "error" && bgSyncStatus.error ? (
+                <Text variant="caption" className="text-danger">
+                  Last background error: {bgSyncStatus.error}
+                </Text>
+              ) : null}
+              {!notificationPermissions.ignoringBatteryOptimizations ? (
+                <Pressable
+                  onPress={() => void openBatterySettings()}
+                  className="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3 py-2 active:opacity-80"
+                >
+                  <Text variant="caption" className="flex-1 text-secondary">
+                    Allow unrestricted battery for reliable background sync.
+                  </Text>
+                  <Text className="text-xs font-semibold text-sage">Settings</Text>
+                </Pressable>
+              ) : null}
+            </>
           ) : null}
         </View>
 

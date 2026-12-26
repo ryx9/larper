@@ -29,6 +29,15 @@ async def _handle_cli_actions(args: argparse.Namespace) -> bool:
         api_port=args.port
     )
 
+    if args.check_notifications:
+        from src.services import notifications_service
+
+        sent = await notifications_service.check_and_notify_due_tasks(force_enabled=True)
+        print(f"Sent {len(sent)} due-task notification(s).")
+        for item in sent:
+            print(f"  - [{item.kind}] {item.title}: {item.body.splitlines()[0]}")
+        return True
+
     if args.tokens:
         tokens = await auth_service.list_api_tokens()
         env_set = bool((getattr(settings, "LARPER_API_TOKEN", "") or "").strip())
@@ -87,6 +96,7 @@ def main() -> None:
     parser.add_argument("--revoke", type=int, default=None, help="Revoke a paired device token by ID and exit")
     parser.add_argument("--device", default="Android Companion", help="Device label for --pair / --rotate")
     parser.add_argument("--public-url", default="", help="Override Tailscale HTTPS URL embedded in pairing QR")
+    parser.add_argument("--check-notifications", action="store_true", help="Check due tasks once, send desktop notifications, and exit")
     args = parser.parse_args()
 
     should_exit = asyncio.run(_handle_cli_actions(args))
